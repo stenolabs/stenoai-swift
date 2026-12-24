@@ -13,6 +13,14 @@ actor RecordingFinalizer {
     private var inFlight: [MeetingID: Task<Void, Error>] = [:]
     private var completed: Set<MeetingID> = []
 
+    /// Lets a meeting be finalized once more, because audio is being added to
+    /// it. Without this the second stop would count as a duplicate of the first
+    /// and the added audio would never be transcribed.
+    func reopen(_ meetingID: MeetingID) {
+        completed.remove(meetingID)
+        prepared[meetingID] = nil
+    }
+
     func finalize(
         meeting: Meeting,
         output: TranscriptOutput?,
@@ -29,9 +37,17 @@ actor RecordingFinalizer {
             return
         }
 
+        let liveOutput = await Self.hasBetterTranscript(meetingID, in: library) ? nil : output
+        // The check above suspends. A duplicate call may have got here first.
+        if completed.contains(meetingID) { return }
+        if let inFlight = inFlight[meetingID] {
+            try await inFlight.value
+            return
+        }
+
         let work = prepared[meetingID] ?? Self.prepare(
             meeting: meeting,
-            output: recordedDuration.map(ShortRecordingDecision.requiresConfirmation) == true ? nil : output
+            output: recordedDuration.map(ShortRecordingDecision.requiresConfirmation) == true ? nil : liveOutput
         )
         prepared[meetingID] = work
 
@@ -60,6 +76,18 @@ actor RecordingFinalizer {
             inFlight[meetingID] = nil
             throw error
         }
+    }
+
+    /// Live text is a stopgap. In a continued meeting it must not replace a
+    /// final or corrected transcript while the next final run is pending.
+    private static func hasBetterTranscript(
+        _ meetingID: MeetingID,
+        in library: Library
+    ) async -> Bool {
+        guard let current = try? await library.loadCurrentRevision(meetingID: meetingID) else {
+            return false
+        }
+        return current.origin != .liveProvisional
     }
 
     private static func prepare(

@@ -8,6 +8,7 @@ that every macOS platform integration exists on iPhone or iPad.
 | Area | iPhone and iPad behavior |
 | --- | --- |
 | Short recordings | An explicitly stopped recording shorter than 15 seconds keeps its original audio and a durable confirmation marker. Final transcription starts only after confirmation; live transcription during capture is unchanged. The deferred job retains the recording's language and processing generation. Interrupted capture continues through the existing recovery path. |
+| Interrupted recordings | A call, Siri, a lost input device or an audio-service reset ends the capture and keeps its original. While Steno is not in front, a silent local notification says that it stopped; permission is requested after the first recording has started, and the text names no meeting. The recording screen and a banner elsewhere offer to continue in the same meeting: the new audio becomes a further original behind the first one, processing of the first part is cancelled, and one final run covers all tracks. The offer lives as long as the app process. Capture does not resume on its own after a call. |
 | Duration | Meeting duration uses the complete appended timeline, including offsets, rather than the longest individual asset. Home shows a duration when usable media metadata exists. |
 | Home | Home is the initial route and offers recording, a new note, and the eight most recent meetings. Native list layout and adaptive metadata accommodate compact widths. Long titles wrap in the list and appear in full with the duration in meeting detail. Compact meeting toolbars place preparation and sharing in the actions menu. |
 | Content search | Sidebar search defaults to notes, reports, and transcripts through the shared local search index. A scope control appears while searching. An indexing failure is visible and retains title search as a fallback. Removed meetings are filtered from results. |
@@ -74,6 +75,9 @@ sets its normal Dynamic Type size rather than inheriting simulator preferences.
 - Freeform iPad window resizing and simultaneous interaction across two scenes
   were not manually exercised. Per-window navigation and conflicting chat
   mutations are covered by regression tests.
+- Interruption by an accepted and a declined call, the notification behind a
+  locked screen, and continuing afterwards need a physical iPhone. The tests use
+  a simulated audio session and microphone.
 - Real microphone/background capture and actual model inference were not run in
   this maintenance task. Tests use isolated libraries, synthetic content, and fake
   model providers; no model download is required.
