@@ -870,6 +870,10 @@ public actor PipelineCoordinator {
         for job: Job,
         committed: CommittedRun<FinalASRArtifact>
     ) async throws {
+        if try await isSuperseded(committed.artifact, for: job) {
+            try await cancelSuperseded(job)
+            return
+        }
         let mapped = TranscriptMapper.revision(
             from: committed.artifact.tracks.map(\.output),
             meetingID: job.meetingID,
@@ -896,37 +900,50 @@ public actor PipelineCoordinator {
         try await finish(job: job)
     }
 
-    /// True when a newer final run covers the meeting or is about to. Speaker
-    /// turns built on the older run would replace the newer transcript, and
-    /// lose every track that was added in between.
-    ///
-    /// Applies to the automatic follow-up only. Speakers the user asked for
-    /// are detected on exactly the run the user chose.
-    private func finalASRIsSuperseded(
-        _ sourceJobID: JobID,
+    /// True when tracks were added after this final run bound its input and a
+    /// newer run is there to cover them. Activating the older result would
+    /// hide the added part, for good if the newer run fails.
+    private func isSuperseded(
+        _ source: FinalASRArtifact,
         for job: Job
     ) async throws -> Bool {
-        guard job.id == StablePipelineIdentifiers.downstreamJobID(
-            after: sourceJobID,
-            kind: .diarization
-        ) else { return false }
+        let covered = Set(source.tracks.map(\.assetID))
+        let current = try await library.listMediaAssets(meetingID: job.meetingID)
+            .filter { $0.duration > 0 }
+        guard current.contains(where: { !covered.contains($0.id) }) else { return false }
         let runs = try await jobStore.list().filter {
             $0.kind == .finalASR
                 && $0.meetingID == job.meetingID
                 && $0.processingGenerationID == job.processingGenerationID
         }
-        guard let source = runs.first(where: { $0.id == sourceJobID }) else { return false }
-        return runs.contains {
-            $0.createdAt > source.createdAt
-                && ($0.status == .queued || $0.status == .running || $0.status == .finished)
-        }
+        guard let sourceJob = runs.first(where: { $0.id == source.jobID }) else { return false }
+        return runs.contains { $0.createdAt > sourceJob.createdAt }
+    }
+
+    /// Only the automatic follow-up can be superseded. Speakers the user asked
+    /// for are detected on exactly the transcript the user is looking at.
+    private func diarizationIsSuperseded(
+        _ source: FinalASRArtifact,
+        for job: Job
+    ) async throws -> Bool {
+        guard job.id == StablePipelineIdentifiers.downstreamJobID(
+            after: source.jobID,
+            kind: .diarization
+        ) else { return false }
+        return try await isSuperseded(source, for: job)
+    }
+
+    /// Cancelled rather than finished, because there is no result to show.
+    private func cancelSuperseded(_ job: Job) async throws {
+        _ = try await jobStore.transition(job.id, to: .cancelled)
+        try await settleMeetingStatus(after: job, whenNoActiveJobs: .ready)
     }
 
     private func executeDiarization(_ job: Job) async throws {
         try await setMeetingStatus(.processing, for: job)
         let source = try loadFinalASRSource(for: job)
-        if try await finalASRIsSuperseded(source.artifact.jobID, for: job) {
-            try await finish(job: job)
+        if try await diarizationIsSuperseded(source.artifact, for: job) {
+            try await cancelSuperseded(job)
             return
         }
 
@@ -1114,6 +1131,10 @@ public actor PipelineCoordinator {
         committed: CommittedRun<DiarizationArtifact>,
         source: FinalASRArtifact
     ) async throws {
+        if try await diarizationIsSuperseded(source, for: job) {
+            try await cancelSuperseded(job)
+            return
+        }
         let diarizationByAsset = Dictionary(
             uniqueKeysWithValues: committed.artifact.tracks.map { ($0.assetID, $0) }
         )

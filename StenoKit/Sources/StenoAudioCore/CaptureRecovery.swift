@@ -107,7 +107,15 @@ public enum CaptureRecovery {
                 ))
                 continue
             }
-            guard meeting.status == .interrupted else { continue }
+            // The launch sweep marks a crashed recording as interrupted. Two
+            // things can move a continued one on before this runs: its stop
+            // had already registered the track, or the pipeline has resumed an
+            // earlier job. The marker still says that a final run is missing.
+            let pending = pendingURL(layout: library.layout, meetingID: meeting.id)
+            let finalizationIsPending = FileManager.default.fileExists(atPath: pending.path)
+            guard meeting.status == .interrupted
+                || (meeting.status != .recording && finalizationIsPending)
+            else { continue }
 
             let captureDirectory = library.layout.captureDirectory(meeting.id)
             let files: [URL]
@@ -128,8 +136,7 @@ public enum CaptureRecovery {
                 ))
                 continue
             }
-            let pending = pendingURL(layout: library.layout, meetingID: meeting.id)
-            guard !files.isEmpty || FileManager.default.fileExists(atPath: pending.path) else { continue }
+            guard !files.isEmpty || finalizationIsPending else { continue }
 
             var tracks: [AudioTrack] = []
             for file in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
@@ -204,9 +211,9 @@ public enum CaptureRecovery {
                 }
                 if let failed = existing.first(where: { $0.status == .failed }) {
                     _ = try await jobStore.transition(failed.id, to: .queued)
-                } else if !existing.contains(where: {
-                    $0.status == .queued || $0.status == .running
-                }) {
+                } else if !existing.contains(where: { $0.status == .queued }) {
+                    // A running job does not count: it bound its input before
+                    // the adopted track was there.
                     try await jobStore.enqueue(
                         Job.finalASR(for: meeting)
                     )

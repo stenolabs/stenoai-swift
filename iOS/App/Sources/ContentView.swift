@@ -41,7 +41,7 @@ struct ContentView: View {
         } message: { Text(restoreFailure ?? "") }
         .animation(.default, value: model.recording.isActive)
         .focusedSceneValue(router)
-        .onChange(of: scenePhase) { _, phase in
+        .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .active { model.recording.withdrawStopNotification() }
         }
         .alert(

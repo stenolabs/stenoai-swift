@@ -2,7 +2,6 @@ import Foundation
 import StenoAudioCore
 import StenoDomain
 import StenoLibrary
-import StenoPipeline
 import StenoTranscription
 import StenoiOSAudio
 

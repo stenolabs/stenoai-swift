@@ -60,20 +60,23 @@ struct PipelineCoordinatorTests {
         }
     }
 
-    @Test("speakers of an older final run do not replace a newer transcript")
-    func supersededDiarizationIsSkipped() async throws {
+    @Test("a final run gives way when a track was added while it ran")
+    func supersededFinalRunIsNotActivated() async throws {
         try await withTemporaryDirectory { root in
             let fixture = try await makePipelineFixture(at: root)
-            try await fixture.jobStore.enqueue(Job(
+            let continued = Job(
                 kind: .finalASR,
                 meetingID: fixture.meeting.id,
                 createdAt: fixture.job.createdAt.addingTimeInterval(1)
-            ))
+            )
             let coordinator = PipelineCoordinator(
                 library: fixture.library,
                 jobStore: fixture.jobStore,
                 providers: [
-                    .micTrack: FakeTranscriptionProvider(behavior: .succeed),
+                    .micTrack: ContinuingTranscriptionProvider(
+                        fixture: fixture,
+                        nextJob: continued
+                    ),
                     .systemTrack: FakeTranscriptionProvider(behavior: .succeed),
                 ],
                 diarizationProvider: FakeDiarizationProvider(behavior: .succeed),
@@ -84,12 +87,14 @@ struct PipelineCoordinatorTests {
             try await coordinator.waitUntilIdle()
             await coordinator.stop()
 
-            let runs = try processingRuns(
-                library: fixture.library,
+            let jobs = try await fixture.jobStore.list()
+            #expect(jobs.first { $0.id == fixture.job.id }?.status == .cancelled)
+            #expect(jobs.first { $0.id == continued.id }?.status == .finished)
+            #expect(jobs.filter { $0.kind == .diarization }.count == 1)
+            let current = try await fixture.library.loadCurrentRevision(
                 meetingID: fixture.meeting.id
             )
-            #expect(runs.filter { $0.kind == .finalASR }.count == 2)
-            #expect(runs.filter { $0.kind == .diarization }.count == 1)
+            #expect(current.turns.flatMap(\.segments).count == 3)
             #expect(try await fixture.library.loadMeeting(fixture.meeting.id).status == .ready)
         }
     }
@@ -1672,5 +1677,48 @@ private actor CompletionProbe {
 
     func isCompleted() -> Bool {
         completed
+    }
+}
+
+/// Adds a track and queues the next final run while the first one is running,
+/// the way continuing a recording does.
+private actor ContinuingTranscriptionProvider: TranscriptionProvider {
+    nonisolated let descriptor = EngineDescriptor(
+        name: "FakeASR",
+        version: "1.0",
+        modelVersion: "fixture"
+    )
+    private let fixture: PipelineFixture
+    private let nextJob: Job
+    private let transcriber = FakeTranscriptionProvider(behavior: .succeed)
+    private var hasContinued = false
+
+    init(fixture: PipelineFixture, nextJob: Job) {
+        self.fixture = fixture
+        self.nextJob = nextJob
+    }
+
+    func liveSession(
+        format: AudioFormat,
+        locale: Locale
+    ) async throws -> any LiveTranscriptionSession {
+        try await transcriber.liveSession(format: format, locale: locale)
+    }
+
+    func transcribeFile(_ url: URL, locale: Locale) async throws -> TranscriptOutput {
+        if !hasContinued {
+            hasContinued = true
+            let source = fixture.root.appendingPathComponent("continued.caf")
+            try Data(MediaAsset.Kind.micTrack.rawValue.utf8).write(to: source)
+            _ = try await fixture.library.registerMediaAsset(
+                for: fixture.meeting.id,
+                sourceURL: source,
+                kind: .micTrack,
+                sampleRate: 48_000,
+                duration: 2
+            )
+            try await fixture.jobStore.enqueue(nextJob)
+        }
+        return try await transcriber.transcribeFile(url, locale: locale)
     }
 }

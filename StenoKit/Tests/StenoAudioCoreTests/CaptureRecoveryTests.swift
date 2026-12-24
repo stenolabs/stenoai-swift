@@ -64,8 +64,17 @@ struct CaptureRecoveryTests {
         #expect(jobs.contains { $0.id != previous.id && $0.status == .queued })
     }
 
-    @Test("a crash after continuing a processed meeting still queues a final run")
-    func continuedMeetingQueuesFreshJob() async throws {
+    /// The states a crash can leave a continued meeting in: registered by its
+    /// stop, taken on by an earlier job, or found by the launch sweep.
+    @Test(
+        "a crash after continuing a meeting still queues a run over the added track",
+        arguments: [Meeting.Status.ready, .processing, .interrupted],
+        [Job.Status.running, .finished]
+    )
+    func continuedMeetingQueuesFreshJob(
+        status: Meeting.Status,
+        earlierJob: Job.Status
+    ) async throws {
         let (library, jobStore, root) = try makeLibrary()
         defer { try? FileManager.default.removeItem(at: root) }
         let meeting = try await library.createMeeting(title: "Synthetic continuation", status: .interrupted)
@@ -73,15 +82,19 @@ struct CaptureRecoveryTests {
         _ = try await CaptureRecovery.run(library: library, jobStore: jobStore)
         let previous = try #require(try await jobStore.list().first)
         _ = try await jobStore.transition(previous.id, to: .running)
-        _ = try await jobStore.transition(previous.id, to: .finished)
+        if earlierJob == .finished {
+            _ = try await jobStore.transition(previous.id, to: .finished)
+        }
 
-        // Every original is registered, but no job covers the added one yet.
-        _ = try await library.updateMeetingStatus(meeting.id, to: .recording)
         try CaptureRecovery.requireFinalization(layout: library.layout, meetingID: meeting.id)
-        _ = try await RecoverySweep.run(library: library, jobStore: jobStore)
+        _ = try writeCaptureFile(library, meetingID: meeting.id, track: .microphone)
+        _ = try await library.updateMeetingStatus(meeting.id, to: status)
+        _ = try await CaptureRecovery.run(library: library, jobStore: jobStore)
+        // The marker is spent, so a second launch adds nothing.
         _ = try await CaptureRecovery.run(library: library, jobStore: jobStore)
 
         let jobs = try await jobStore.list()
+        #expect(try await library.listMediaAssets(meetingID: meeting.id).count == 2)
         #expect(jobs.count == 2)
         #expect(jobs.contains { $0.id != previous.id && $0.status == .queued })
     }

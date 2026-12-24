@@ -180,7 +180,8 @@ struct RecordingContinuationTests {
         try await fixture.waitUntil { fixture.device.isWaitingToOpen }
 
         let stopping = Task { await fixture.model.stop() }
-        await Task.yield()
+        // Gives the stop time to arrive while the start is still waiting.
+        try await Task.sleep(for: .milliseconds(50))
         fixture.device.holdsSession = false
         await starting.value
         await stopping.value
@@ -188,6 +189,22 @@ struct RecordingContinuationTests {
         #expect(!fixture.model.isActive)
         #expect(fixture.device.openSessions == 0)
         #expect(fixture.notifier.stopCount == 0)
+    }
+
+    @Test("a full disk is reported as such and not as an interruption")
+    func fullDiskIsNotAnInterruption() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        await fixture.start()
+        await fixture.device.emit()
+
+        fixture.device.disk.fill()
+        try await fixture.waitUntil { !fixture.model.isActive }
+
+        #expect(fixture.model.involuntaryStop == .lowDiskSpace)
+        #expect(fixture.model.state == .idle)
+        #expect(fixture.model.continuation == nil)
+        #expect(fixture.notifier.stopCount == 1)
     }
 
     @Test("live text goes behind the transcript the meeting already has")
@@ -337,9 +354,11 @@ private final class FakeCaptureDevice {
     private(set) var openSessions = 0
     private var events: AsyncStream<AudioSessionEvent>.Continuation?
     private let microphones = MicrophoneBox()
+    let disk = FakeDisk()
 
     var environment: RecordingCaptureEnvironment {
         let microphones = self.microphones
+        let disk = self.disk
         return RecordingCaptureEnvironment(
             sessionEvents: { await self.makeEvents() },
             beginSession: {
@@ -348,7 +367,7 @@ private final class FakeCaptureDevice {
             },
             makeMicrophone: { microphones.make() },
             makeActivityManager: { FakeActivity() },
-            availableDiskBytes: { _ in 3_000_000_000 }
+            availableDiskBytes: { _ in disk.available }
         )
     }
 
@@ -381,6 +400,17 @@ private final class FakeCaptureDevice {
 
 private enum FakeCaptureError: Error {
     case microphoneInUse
+}
+
+private final class FakeDisk: @unchecked Sendable {
+    private let lock = NSLock()
+    private var bytes: Int64 = 3_000_000_000
+
+    var available: Int64 { lock.withLock { bytes } }
+
+    func fill() {
+        lock.withLock { bytes = 0 }
+    }
 }
 
 private final class MicrophoneBox: @unchecked Sendable {

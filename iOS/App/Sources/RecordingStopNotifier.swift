@@ -41,11 +41,14 @@ final class SystemRecordingStopNotifier: RecordingStopNotifying {
                 trigger: nil
             )
         )
+        // The user may have come back while the system took the request.
+        if UIApplication.shared.applicationState == .active { withdraw() }
     }
 
     func withdraw() {
-        UNUserNotificationCenter.current()
-            .removeDeliveredNotifications(withIdentifiers: [Self.identifier])
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [Self.identifier])
+        center.removeDeliveredNotifications(withIdentifiers: [Self.identifier])
     }
 }
 
