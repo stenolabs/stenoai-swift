@@ -56,8 +56,7 @@ struct RecordingContinuationTests {
         let first = try #require(
             try await fixture.library.listMediaAssets(meetingID: meetingID).first
         )
-        let earlierJob = Job(kind: .finalASR, meetingID: meetingID)
-        try await fixture.jobStore.enqueue(earlierJob)
+        #expect(try await fixture.jobStore.list().count == 1)
 
         await fixture.model.continueInterruptedRecording()
 
@@ -65,12 +64,7 @@ struct RecordingContinuationTests {
         #expect(fixture.model.continuation == nil)
         #expect(fixture.model.meetingID == meetingID)
         #expect(fixture.model.elapsed >= first.duration)
-        try await fixture.waitUntil {
-            try await fixture.jobStore.load(earlierJob.id).status == .cancelled
-        }
-        try await fixture.waitUntil {
-            try await fixture.library.loadMeeting(meetingID).status == .recording
-        }
+        #expect(try await fixture.library.loadMeeting(meetingID).status == .recording)
 
         await fixture.device.emit()
         await fixture.model.stop()
@@ -82,12 +76,11 @@ struct RecordingContinuationTests {
         #expect(AppendedTimeline.timelineEnd(of: assets) > first.duration)
         #expect(try await fixture.library.listMeetings().count == 1)
         #expect(try await fixture.library.loadMeeting(meetingID).status == .ready)
-        // Both halves together are still under the limit, so the question
-        // covers the whole meeting instead of only the second half.
-        let decision = try #require(
-            try ShortRecordingDecisionStore(layout: fixture.library.layout).load(meetingID)
-        )
-        #expect(decision.duration > first.duration)
+        // Both halves are far below the limit for short recordings. They are
+        // processed anyway: the first was cut off, the second was asked for.
+        #expect(try await fixture.jobStore.list().count == 2)
+        #expect(try ShortRecordingDecisionStore(layout: fixture.library.layout)
+            .load(meetingID) == nil)
     }
 
     @Test("a failed attempt keeps the offer and leaves the processing alone")
@@ -96,8 +89,7 @@ struct RecordingContinuationTests {
         defer { fixture.remove() }
         try await fixture.startAndInterrupt()
         let continuation = try #require(fixture.model.continuation)
-        let job = Job(kind: .finalASR, meetingID: continuation.meetingID)
-        try await fixture.jobStore.enqueue(job)
+        let jobs = try await fixture.jobStore.list()
         fixture.device.refusesSession = true
 
         await fixture.model.continueInterruptedRecording()
@@ -107,7 +99,7 @@ struct RecordingContinuationTests {
             return
         }
         #expect(fixture.model.continuation == continuation)
-        #expect(try await fixture.jobStore.load(job.id).status == .queued)
+        #expect(try await fixture.jobStore.list() == jobs)
         #expect(try await fixture.library.loadMeeting(continuation.meetingID).status == .ready)
 
         fixture.device.refusesSession = false
@@ -145,44 +137,111 @@ struct RecordingContinuationTests {
         #expect(try await fixture.library.listMediaAssets(meetingID: meetingID).count == 1)
     }
 
-    @Test("a reopened meeting gets a new final run and keeps a better transcript")
-    func reopenedMeetingIsFinalizedAgain() async throws {
+    @Test("a new recording that fails to start keeps the interrupted one on screen")
+    func failedNewRecordingKeepsTheOffer() async throws {
         let fixture = try await Fixture()
         defer { fixture.remove() }
-        let meeting = try await fixture.library.createMeeting(title: "Meeting", status: .ready)
+        await fixture.start()
+        fixture.model.applyLiveEvent(.final(liveOutput("First")))
+        await fixture.model.appendMarker(elapsed: 1)
+        try await fixture.interrupt()
+        let continuation = try #require(fixture.model.continuation)
+        fixture.device.refusesSession = true
+
+        await fixture.start()
+
+        #expect(fixture.model.continuation == continuation)
+        #expect(fixture.model.meetingID == continuation.meetingID)
+        #expect(fixture.model.liveTranscriptRows.map(\.block.text) == ["First"])
+        #expect(fixture.model.markers == [1])
+    }
+
+    @Test("the text before the interruption stays visible")
+    func earlierLiveTextStaysVisible() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        await fixture.start()
+        fixture.model.applyLiveEvent(.final(liveOutput("First")))
+        try await fixture.interrupt()
+
+        await fixture.model.continueInterruptedRecording()
+        fixture.model.applyLiveEvent(.final(liveOutput("Second").shifted(by: 10)))
+
+        #expect(fixture.model.liveTranscriptRows.map(\.block.text) == ["First", "Second"])
+        await fixture.model.stop()
+    }
+
+    @Test("stopping while the recording still starts leaves no open microphone")
+    func stopDuringStart() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        fixture.device.holdsSession = true
+        let starting = Task { await fixture.start() }
+        try await fixture.waitUntil { fixture.device.isWaitingToOpen }
+
+        let stopping = Task { await fixture.model.stop() }
+        await Task.yield()
+        fixture.device.holdsSession = false
+        await starting.value
+        await stopping.value
+
+        #expect(!fixture.model.isActive)
+        #expect(fixture.device.openSessions == 0)
+        #expect(fixture.notifier.stopCount == 0)
+    }
+
+    @Test("live text goes behind the transcript the meeting already has")
+    func liveTextExtendsTheTranscript() async throws {
+        try await finalizeTwice(correcting: false) { revision, _ in
+            #expect(revision.origin == .liveProvisional)
+            #expect(texts(revision) == ["First", "Second"])
+        }
+    }
+
+    @Test("live text behind a corrected transcript keeps the correction")
+    func liveTextKeepsTheCorrection() async throws {
+        try await finalizeTwice(correcting: true) { revision, editedID in
+            #expect(revision.origin == .userEdit(editedID))
+            #expect(texts(revision) == ["Corrected", "Second"])
+        }
+    }
+
+    private func finalizeTwice(
+        correcting: Bool,
+        check: (TranscriptRevision, RevisionID) throws -> Void
+    ) async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        let library = fixture.library
+        let meeting = try await library.createMeeting(title: "Meeting", status: .ready)
         let finalizer = RecordingFinalizer()
         try await finalizer.finalize(
             meeting: meeting, output: liveOutput("First"),
-            library: fixture.library, jobStore: fixture.jobStore
+            library: library, jobStore: fixture.jobStore
         )
-        let live = try await fixture.library.loadCurrentRevision(meetingID: meeting.id)
-        let edited = TranscriptMapper.revision(
-            from: liveOutput("Corrected"),
-            meetingID: meeting.id,
-            origin: .userEdit(live.id)
-        )
-        _ = try await fixture.library.appendRevision(edited)
+        if correcting {
+            let live = try await library.loadCurrentRevision(meetingID: meeting.id)
+            _ = try await library.appendRevision(TranscriptMapper.revision(
+                from: liveOutput("Corrected"),
+                meetingID: meeting.id,
+                origin: .userEdit(live.id)
+            ))
+        }
+        let before = try await library.loadCurrentRevision(meetingID: meeting.id)
 
         await finalizer.reopen(meeting.id)
         try await finalizer.finalize(
-            meeting: meeting, output: liveOutput("Second"),
-            library: fixture.library, jobStore: fixture.jobStore
+            meeting: meeting, output: liveOutput("Second").shifted(by: 10),
+            library: library, jobStore: fixture.jobStore
         )
 
         #expect(try await fixture.jobStore.list().count == 2)
-        #expect(try await fixture.library.loadCurrentRevision(meetingID: meeting.id).id == edited.id)
+        try check(try await library.loadCurrentRevision(meetingID: meeting.id), before.id)
     }
+}
 
-    @Test("live text of both runs stays together")
-    func joinsLiveText() {
-        let first = liveOutput("First")
-        let second = liveOutput("Second").shifted(by: 10)
-
-        #expect(RecordingModel.joined(first, second)?.blocks.map(\.text) == ["First", "Second"])
-        #expect(RecordingModel.joined(first, nil) == first)
-        #expect(RecordingModel.joined(nil, second) == second)
-        #expect(RecordingModel.joined(nil, nil) == nil)
-    }
+private func texts(_ revision: TranscriptRevision) -> [String] {
+    revision.turns.flatMap(\.segments).map(\.text)
 }
 
 private func liveOutput(_ text: String) -> TranscriptOutput {
@@ -248,6 +307,10 @@ private final class Fixture {
     func startAndInterrupt() async throws {
         await start()
         #expect(model.state == .recording)
+        try await interrupt()
+    }
+
+    func interrupt() async throws {
         await device.emit()
         device.interrupt()
         try await waitUntil {
@@ -269,6 +332,8 @@ private final class Fixture {
 @MainActor
 private final class FakeCaptureDevice {
     var refusesSession = false
+    var holdsSession = false
+    private(set) var isWaitingToOpen = false
     private(set) var openSessions = 0
     private var events: AsyncStream<AudioSessionEvent>.Continuation?
     private let microphones = MicrophoneBox()
@@ -301,7 +366,10 @@ private final class FakeCaptureDevice {
         return stream
     }
 
-    private func open() throws {
+    private func open() async throws {
+        isWaitingToOpen = true
+        defer { isWaitingToOpen = false }
+        while holdsSession { try await Task.sleep(for: .milliseconds(5)) }
         guard !refusesSession else { throw FakeCaptureError.microphoneInUse }
         openSessions += 1
     }

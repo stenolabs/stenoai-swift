@@ -9,6 +9,7 @@ import SwiftUI
 struct ContentView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.scenePhase) private var scenePhase
     @State private var meetingTransferSceneID = MeetingTransferSceneID()
     @State private var restoreFailure: String?
     @State private var dismissedUndoID: UUID?
@@ -40,6 +41,9 @@ struct ContentView: View {
         } message: { Text(restoreFailure ?? "") }
         .animation(.default, value: model.recording.isActive)
         .focusedSceneValue(router)
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { model.recording.withdrawStopNotification() }
+        }
         .alert(
             router.meetingActionAlert?.title ?? "Meeting",
             isPresented: meetingActionAlertIsPresented

@@ -116,10 +116,11 @@ final class RecordingModel {
     /// Where this run begins on the meeting's timeline. Zero for a new
     /// meeting, the end of the existing audio when it continues one.
     private var timelineOffset: TimeInterval = 0
-    /// Live text of the finished runs of this meeting, so continuing does not
-    /// replace the provisional transcript with only its second half.
-    private var savedLiveOutput: TranscriptOutput?
-    private var processingPauseTask: Task<Void, Never>?
+    /// Finished live text of the runs before this one. Each run has its own
+    /// feed, because a feed keeps only what its recognizer reports.
+    private var earlierLiveRows: [LiveTranscriptFeed.Row] = []
+    private var startTask: Task<Void, Never>?
+    private var isSavingAfterUnexpectedStop = false
     private let finalizer: RecordingFinalizer
     private let microphonePermissionStatus: @MainActor () -> RecordPermissionStatus
     private let microphonePermissionRequest: @MainActor () async -> RecordPermissionStatus
@@ -238,6 +239,11 @@ final class RecordingModel {
         )
     }
 
+    /// The user is looking at the app, so the notification has done its job.
+    func withdrawStopNotification() {
+        stopNotifier.withdraw()
+    }
+
     /// Declines to continue. The recorded audio is not affected.
     func dismissInterruption() {
         guard !isActive else { return }
@@ -255,7 +261,29 @@ final class RecordingModel {
         guard !isActive, let runtime, let notesSessions else { return }
         state = .preparing
         interruptionLatch.reset()
+        let task = Task {
+            await performStart(
+                continuing: existingMeetingID,
+                locale: locale,
+                languageWasChosenExplicitly: languageWasChosenExplicitly,
+                plan: plan,
+                runtime: runtime,
+                notesSessions: notesSessions
+            )
+        }
+        startTask = task
+        await task.value
+        if startTask == task { startTask = nil }
+    }
 
+    private func performStart(
+        continuing existingMeetingID: MeetingID?,
+        locale: Locale,
+        languageWasChosenExplicitly: Bool,
+        plan: TranscriptionPlan,
+        runtime: PipelineRuntime,
+        notesSessions: MeetingNotesSessionPool
+    ) async {
         // Die Freigabe gehoert in den Aufnahmeweg, nicht nur ins
         // Diagnosefenster. Der Aufnahmeknopf ist der erste Weg, den eine
         // frische Installation nimmt; ohne diese Pruefung legte er ein
@@ -275,14 +303,9 @@ final class RecordingModel {
         }
         transcriptionFailure = nil
         involuntaryStop = nil
-        if existingMeetingID == nil {
-            liveTranscriptFeed = LiveTranscriptFeed()
-            liveTranscriptRows = []
-            markers = []
-            notesSession = nil
-            savedLiveOutput = nil
-            elapsed = 0
-        }
+        // Set once a continued recording captures: from then on the meeting
+        // needs another final run, even if the start fails after all.
+        var continuedMeeting: Meeting?
 
         do {
             let sessionEvents = await capture.sessionEvents()
@@ -290,9 +313,10 @@ final class RecordingModel {
             endAudioSession = try await capture.beginSession()
 
             let meeting: Meeting
+            let offset: TimeInterval
             if let existingMeetingID {
                 meeting = try await runtime.library.loadMeeting(existingMeetingID)
-                timelineOffset = AppendedTimeline.timelineEnd(
+                offset = AppendedTimeline.timelineEnd(
                     of: try await runtime.library.listMediaAssets(
                         meetingID: existingMeetingID
                     )
@@ -304,7 +328,7 @@ final class RecordingModel {
                     languageWasChosenExplicitly: languageWasChosenExplicitly,
                     transcriptionPlan: plan
                 )
-                timelineOffset = 0
+                offset = 0
             }
             // Capture directory inside the meeting folder, exactly as on the
             // Mac: after a crash the tracks sit in the library and are adopted
@@ -335,16 +359,30 @@ final class RecordingModel {
                 languageWasChosenExplicitly: languageWasChosenExplicitly,
                 plan: plan
             )
-            if existingMeetingID != nil {
-                // Only once audio is being written: a start that fails must
-                // leave the meeting and its processing as they were.
+            timelineOffset = offset
+            // Only now, too: until audio is being written, everything shown
+            // and offered still belongs to the previous recording.
+            if existingMeetingID == nil {
+                earlierLiveRows = []
+                markers = []
+                notesSession = nil
+            } else {
+                earlierLiveRows = liveTranscriptRows.filter { $0.kind == .final }
+                continuedMeeting = meeting
                 await finalizer.reopen(meeting.id)
                 _ = try await runtime.library.updateMeetingStatus(meeting.id, to: .recording)
-                pauseProcessing(of: meeting.id, in: runtime)
+                // Only matters after a crash, so failing to note it must not end
+                // the capture.
+                try? CaptureRecovery.requireFinalization(
+                    layout: runtime.library.layout,
+                    meetingID: meeting.id
+                )
             }
+            liveTranscriptFeed = LiveTranscriptFeed()
+            publishLiveTranscriptRows()
 
-            let stream = try await session.liveAudioEvents(for: .microphone)
             do {
+                let stream = try await session.liveAudioEvents(for: .microphone)
                 let provider = try transcriptionRegistrySource().resolve(
                     plan.liveProviderID,
                     for: .micTrack
@@ -382,35 +420,11 @@ final class RecordingModel {
         } catch {
             state = .failed(error.localizedDescription)
             await tearDown()
-            await resumeProcessingAfterFailedContinuation(in: runtime)
+            if let continuedMeeting {
+                try? await runtime.jobStore.enqueue(Job.finalASR(for: continuedMeeting))
+            }
             didBecomeIdle?()
         }
-    }
-
-    /// Cancels the processing of a meeting that is being recorded into again,
-    /// without holding up the capture that is already running.
-    private func pauseProcessing(of meetingID: MeetingID, in runtime: PipelineRuntime) {
-        processingPauseTask = Task {
-            await MeetingProcessingPause.cancelProcessing(
-                of: meetingID,
-                jobStore: runtime.jobStore,
-                coordinator: runtime.coordinator
-            )
-            // Cancelling settles the meeting as ready. It is not: a crash from
-            // here on must find it marked as recording.
-            _ = try? await runtime.library.updateMeetingStatus(meetingID, to: .recording)
-        }
-    }
-
-    /// The processing was already cancelled when the start failed after all.
-    /// Nothing else would schedule it again.
-    private func resumeProcessingAfterFailedContinuation(in runtime: PipelineRuntime) async {
-        guard let processingPauseTask, let meetingID else { return }
-        await processingPauseTask.value
-        self.processingPauseTask = nil
-        guard let meeting = try? await runtime.library.updateMeetingStatus(meetingID, to: .ready)
-        else { return }
-        try? await runtime.jobStore.enqueue(Job.finalASR(for: meeting))
     }
 
     /// Reads the system value only. Returning from Settings must never
@@ -461,6 +475,12 @@ final class RecordingModel {
     /// gets corrected by the proper run, but losing it entirely because the
     /// proper run has not happened yet would be worse.
     func stop() async {
+        // Stopping a recording that is still starting has to wait for it.
+        // Otherwise there is nothing to stop yet, and the start goes on to
+        // open the microphone after the user asked for the opposite.
+        if state == .preparing, let startTask {
+            await startTask.value
+        }
         // Ein gemeinsamer Task statt eines Zustands: der Hauptaktor gibt an
         // jedem `await` ab, und es gibt jetzt zwei Aufrufer - den Knopf und
         // die Erkennung einer selbsttaetig beendeten Sitzung. Ohne das
@@ -471,6 +491,8 @@ final class RecordingModel {
             await stopTask.value
             return
         }
+        // Nothing runs, or the start being waited for above has failed.
+        guard isActive else { return }
         let task = Task { await performStop() }
         stopTask = task
         await task.value
@@ -481,16 +503,8 @@ final class RecordingModel {
     private func performStop() async {
         let recordedMeeting = meetingID
         stopFailure = nil
-        let output = Self.joined(savedLiveOutput, await tearDown())
-        savedLiveOutput = output
+        let output = await tearDown()
         await finishAnnotations()
-        if let processingPauseTask {
-            await processingPauseTask.value
-            self.processingPauseTask = nil
-            if let runtime, let recordedMeeting, stopFailure == nil {
-                _ = try? await runtime.library.updateMeetingStatus(recordedMeeting, to: .ready)
-            }
-        }
         if let stopFailure {
             state = .failed(stopFailure)
         }
@@ -511,10 +525,13 @@ final class RecordingModel {
                 try await finalizer.finalize(
                     meeting: meeting,
                     output: output,
-                    // The whole meeting counts: a few seconds after a call do
-                    // not make an hour of audio a short recording.
+                    // The question whether a short recording is worth
+                    // processing is for a deliberate stop of a new one. After
+                    // an interruption nobody decided anything, and a continued
+                    // meeting is worth it already.
                     recordedDuration: stopFailure == nil && involuntaryStop == nil
-                        ? stoppedRecordingDuration.map { $0 + timelineOffset }
+                        && !isSavingAfterUnexpectedStop && timelineOffset == 0
+                        ? stoppedRecordingDuration
                         : nil,
                     library: runtime.library,
                     jobStore: runtime.jobStore
@@ -529,18 +546,6 @@ final class RecordingModel {
         elapsed = 0
         startedAt = nil
         didBecomeIdle?()
-    }
-
-    static func joined(
-        _ earlier: TranscriptOutput?,
-        _ later: TranscriptOutput?
-    ) -> TranscriptOutput? {
-        guard let earlier else { return later }
-        guard let later else { return earlier }
-        return TranscriptOutput(
-            localeIdentifier: earlier.localeIdentifier,
-            blocks: earlier.blocks + later.blocks
-        )
     }
 
     /// Marks the current moment. One tap, and it must work while recording.
@@ -676,7 +681,7 @@ final class RecordingModel {
         // The shared feed groups the latest final and current hypothesis for
         // the Mac's catch-up view. The iPhone reads as a continuous transcript,
         // including when recognition publishes another block after unlocking.
-        liveTranscriptRows = liveTranscriptFeed.rows.sorted { lhs, rhs in
+        liveTranscriptRows = earlierLiveRows + liveTranscriptFeed.rows.sorted { lhs, rhs in
             if lhs.block.start != rhs.block.start { return lhs.block.start < rhs.block.start }
             if lhs.block.end != rhs.block.end { return lhs.block.end < rhs.block.end }
             if lhs.block.channel != rhs.block.channel {
@@ -744,7 +749,11 @@ final class RecordingModel {
     private func startTicking() {
         tickTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(250))
+                do {
+                    try await Task.sleep(for: .milliseconds(250))
+                } catch {
+                    return
+                }
                 await self?.tick()
             }
         }
@@ -788,8 +797,15 @@ final class RecordingModel {
     /// `stop()` setzt `involuntaryStop` aus dem `stopReason` der Sitzung, die
     /// Oberflaeche zeigt den Grund also von selbst.
     private func finishAfterSelfStop() async {
-        guard isActive else { return }
+        guard isActive, canStopUnexpectedly else { return }
         await saveAfterUnexpectedStop()
+    }
+
+    /// False once a stop is under way, wanted or not. The microphone goes quiet
+    /// during every stop, and a check that was already running would report
+    /// exactly that as an interruption.
+    private var canStopUnexpectedly: Bool {
+        stopTask == nil && !isSavingAfterUnexpectedStop
     }
 
     /// Notifies first and saves second: behind a locked screen the app may be
@@ -797,6 +813,8 @@ final class RecordingModel {
     private func saveAfterUnexpectedStop() async {
         let backgroundTime = RecordingSaveBackgroundTime(provider: backgroundActivity)
         backgroundTime.begin()
+        isSavingAfterUnexpectedStop = true
+        defer { isSavingAfterUnexpectedStop = false }
         await stopNotifier.recordingStoppedUnexpectedly()
         await stop()
         backgroundTime.end()
@@ -835,6 +853,7 @@ final class RecordingModel {
     }
 
     private func stopForInterruption(_ reason: String) async {
+        guard canStopUnexpectedly else { return }
         let at = elapsed
         await saveAfterUnexpectedStop()
         // Nur wenn der Stop durchkam. Scheiterte das Schliessen oder

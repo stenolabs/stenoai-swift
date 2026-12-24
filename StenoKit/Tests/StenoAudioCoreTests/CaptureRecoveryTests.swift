@@ -64,6 +64,28 @@ struct CaptureRecoveryTests {
         #expect(jobs.contains { $0.id != previous.id && $0.status == .queued })
     }
 
+    @Test("a crash after continuing a processed meeting still queues a final run")
+    func continuedMeetingQueuesFreshJob() async throws {
+        let (library, jobStore, root) = try makeLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let meeting = try await library.createMeeting(title: "Synthetic continuation", status: .interrupted)
+        _ = try writeCaptureFile(library, meetingID: meeting.id, track: .microphone)
+        _ = try await CaptureRecovery.run(library: library, jobStore: jobStore)
+        let previous = try #require(try await jobStore.list().first)
+        _ = try await jobStore.transition(previous.id, to: .running)
+        _ = try await jobStore.transition(previous.id, to: .finished)
+
+        // Every original is registered, but no job covers the added one yet.
+        _ = try await library.updateMeetingStatus(meeting.id, to: .recording)
+        try CaptureRecovery.requireFinalization(layout: library.layout, meetingID: meeting.id)
+        _ = try await RecoverySweep.run(library: library, jobStore: jobStore)
+        _ = try await CaptureRecovery.run(library: library, jobStore: jobStore)
+
+        let jobs = try await jobStore.list()
+        #expect(jobs.count == 2)
+        #expect(jobs.contains { $0.id != previous.id && $0.status == .queued })
+    }
+
     @Test("stop recovery can adopt before the caller schedules transcription")
     func callerOwnsScheduling() async throws {
         let (library, jobStore, root) = try makeLibrary()

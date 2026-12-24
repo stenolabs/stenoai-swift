@@ -67,6 +67,16 @@ public enum CaptureRecovery {
         layout.captureDirectory(meetingID).appendingPathComponent(".recovery-pending")
     }
 
+    /// Call when a meeting that already has originals is being recorded into
+    /// again. Its earlier final run would otherwise look like the one that is
+    /// still missing after a crash.
+    public static func requireFinalization(layout: LibraryLayout, meetingID: MeetingID) throws {
+        try AtomicFile.write(
+            Data("pending".utf8),
+            to: pendingURL(layout: layout, meetingID: meetingID)
+        )
+    }
+
     /// Call only after a follow-up job has been persisted successfully.
     public static func completeFinalization(layout: LibraryLayout, meetingID: MeetingID) throws {
         let url = pendingURL(layout: layout, meetingID: meetingID)

@@ -35,6 +35,65 @@ struct PipelineCoordinatorTests {
         }
     }
 
+    @Test("processing an earlier track leaves a continued recording marked as recording")
+    func processingLeavesContinuedRecordingStatusAlone() async throws {
+        try await withTemporaryDirectory { root in
+            let fixture = try await makePipelineFixture(at: root)
+            _ = try await fixture.library.updateMeetingStatus(fixture.meeting.id, to: .recording)
+            let coordinator = PipelineCoordinator(
+                library: fixture.library,
+                jobStore: fixture.jobStore,
+                providers: [
+                    .micTrack: FakeTranscriptionProvider(behavior: .succeed),
+                    .systemTrack: FakeTranscriptionProvider(behavior: .succeed),
+                ],
+                diarizationProvider: FakeDiarizationProvider(behavior: .succeed),
+                locale: Locale(identifier: "de-DE")
+            )
+
+            await coordinator.start()
+            try await coordinator.waitUntilIdle()
+            await coordinator.stop()
+
+            #expect(try await fixture.jobStore.load(fixture.job.id).status == .finished)
+            #expect(try await fixture.library.loadMeeting(fixture.meeting.id).status == .recording)
+        }
+    }
+
+    @Test("speakers of an older final run do not replace a newer transcript")
+    func supersededDiarizationIsSkipped() async throws {
+        try await withTemporaryDirectory { root in
+            let fixture = try await makePipelineFixture(at: root)
+            try await fixture.jobStore.enqueue(Job(
+                kind: .finalASR,
+                meetingID: fixture.meeting.id,
+                createdAt: fixture.job.createdAt.addingTimeInterval(1)
+            ))
+            let coordinator = PipelineCoordinator(
+                library: fixture.library,
+                jobStore: fixture.jobStore,
+                providers: [
+                    .micTrack: FakeTranscriptionProvider(behavior: .succeed),
+                    .systemTrack: FakeTranscriptionProvider(behavior: .succeed),
+                ],
+                diarizationProvider: FakeDiarizationProvider(behavior: .succeed),
+                locale: Locale(identifier: "de-DE")
+            )
+
+            await coordinator.start()
+            try await coordinator.waitUntilIdle()
+            await coordinator.stop()
+
+            let runs = try processingRuns(
+                library: fixture.library,
+                meetingID: fixture.meeting.id
+            )
+            #expect(runs.filter { $0.kind == .finalASR }.count == 2)
+            #expect(runs.filter { $0.kind == .diarization }.count == 1)
+            #expect(try await fixture.library.loadMeeting(fixture.meeting.id).status == .ready)
+        }
+    }
+
     @Test("a clone cleanup failure is visible and retried by the next startup")
     func cloneCleanupFailureIsVisibleAndRetryable() async throws {
         try await withTemporaryDirectory { root in

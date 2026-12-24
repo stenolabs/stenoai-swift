@@ -1361,6 +1361,7 @@ final class AppModel {
         }
 
         removedMeetingIDs.insert(meetingID)
+        if recording.continuation?.meetingID == meetingID { recording.dismissInterruption() }
         notesSessions.completeMeetingRemoval(meetingID)
         clearReviewStateAfterMeetingRemoval(meetingID)
         meetings.removeAll { $0.id == meetingID }

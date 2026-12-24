@@ -494,14 +494,22 @@ public actor PipelineCoordinator {
         _ status: Meeting.Status,
         for job: Job
     ) async throws {
-        _ = try withCurrentMeetingGeneration(for: job) { transaction in
-            try library.updateMeetingStatus(
+        let changed = try withCurrentMeetingGeneration(for: job) { transaction in
+            // A recording can be continued while its earlier tracks are still
+            // being processed. The status then belongs to the capture: launch
+            // recovery finds stranded capture files through it.
+            guard try library.loadMeeting(
+                job.meetingID,
+                transaction: transaction
+            ).status != .recording else { return false }
+            _ = try library.updateMeetingStatus(
                 job.meetingID,
                 to: status,
                 transaction: transaction
             )
+            return true
         }
-        await library.publishMeetingChange(job.meetingID)
+        if changed { await library.publishMeetingChange(job.meetingID) }
     }
 
     private func executeTemplateRender(_ job: Job) async throws {
@@ -888,9 +896,39 @@ public actor PipelineCoordinator {
         try await finish(job: job)
     }
 
+    /// True when a newer final run covers the meeting or is about to. Speaker
+    /// turns built on the older run would replace the newer transcript, and
+    /// lose every track that was added in between.
+    ///
+    /// Applies to the automatic follow-up only. Speakers the user asked for
+    /// are detected on exactly the run the user chose.
+    private func finalASRIsSuperseded(
+        _ sourceJobID: JobID,
+        for job: Job
+    ) async throws -> Bool {
+        guard job.id == StablePipelineIdentifiers.downstreamJobID(
+            after: sourceJobID,
+            kind: .diarization
+        ) else { return false }
+        let runs = try await jobStore.list().filter {
+            $0.kind == .finalASR
+                && $0.meetingID == job.meetingID
+                && $0.processingGenerationID == job.processingGenerationID
+        }
+        guard let source = runs.first(where: { $0.id == sourceJobID }) else { return false }
+        return runs.contains {
+            $0.createdAt > source.createdAt
+                && ($0.status == .queued || $0.status == .running || $0.status == .finished)
+        }
+    }
+
     private func executeDiarization(_ job: Job) async throws {
         try await setMeetingStatus(.processing, for: job)
         let source = try loadFinalASRSource(for: job)
+        if try await finalASRIsSuperseded(source.artifact.jobID, for: job) {
+            try await finish(job: job)
+            return
+        }
 
         if let committed = try withCurrentMeetingGeneration(for: job, { transaction in
             try runStore.loadCommitted(
@@ -1325,7 +1363,7 @@ public actor PipelineCoordinator {
                 throw PipelineError.importedGenerationChanged(job.meetingID)
             }
             let jobs = try jobStore.list(transaction: transaction)
-            let targetStatus = job.kind == .templateRender ? nil
+            let targetStatus = job.kind == .templateRender || meeting.status == .recording ? nil
                 : PipelineCompletionPolicy.meetingStatus(
                     after: job,
                     jobs: jobs,
