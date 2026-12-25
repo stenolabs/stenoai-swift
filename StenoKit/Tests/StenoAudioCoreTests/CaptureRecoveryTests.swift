@@ -102,7 +102,7 @@ struct CaptureRecoveryTests {
         #expect(jobs.first { $0.id == previous.id }?.status == earlierJob)
     }
 
-    /// The Mac app continues a meeting without a marker, and the pipeline may
+    /// The marker may be missing when writing it failed, and the pipeline may
     /// replace a failed run over the earlier tracks while recording goes on.
     @Test(
         "no job counts as the run over a continued recording",
@@ -136,6 +136,46 @@ struct CaptureRecoveryTests {
         let jobs = try await jobStore.list()
         #expect(jobs.count == 2)
         #expect(jobs.contains { $0.id != earlier.id && $0.status == .queued })
+    }
+
+    /// Seconds in the file a failed start left behind, nil for no file.
+    @Test("a failed start keeps the marker only when audio was written", arguments: [nil, 0, 0.25] as [Double?])
+    func failedStartWithdrawsMarker(secondsWritten: Double?) async throws {
+        let (library, _, root) = try makeLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let meeting = try await library.createMeeting(title: "Synthetic continuation", status: .ready)
+        try CaptureRecovery.requireFinalization(layout: library.layout, meetingID: meeting.id)
+        if let secondsWritten {
+            _ = try writeCaptureFile(
+                library, meetingID: meeting.id, track: .system, seconds: secondsWritten
+            )
+        }
+
+        try CaptureRecovery.withdrawFinalization(layout: library.layout, meetingID: meeting.id)
+
+        // Setting the marker again reports whether it was gone.
+        #expect(try CaptureRecovery.requireFinalization(
+            layout: library.layout,
+            meetingID: meeting.id
+        ) == ((secondsWritten ?? 0) == 0))
+    }
+
+    @Test("a failed start keeps the marker when a file cannot be read")
+    func failedStartKeepsMarkerForUnreadableFile() async throws {
+        let (library, _, root) = try makeLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let meeting = try await library.createMeeting(title: "Synthetic continuation", status: .ready)
+        try CaptureRecovery.requireFinalization(layout: library.layout, meetingID: meeting.id)
+        let file = library.layout.captureDirectory(meeting.id)
+            .appendingPathComponent("\(meeting.id)-microphone-\(UUID()).caf")
+        try Data([0x00, 0x01, 0x02]).write(to: file)
+
+        try CaptureRecovery.withdrawFinalization(layout: library.layout, meetingID: meeting.id)
+
+        #expect(try !CaptureRecovery.requireFinalization(
+            layout: library.layout,
+            meetingID: meeting.id
+        ))
     }
 
     @Test("stop recovery can adopt before the caller schedules transcription")
