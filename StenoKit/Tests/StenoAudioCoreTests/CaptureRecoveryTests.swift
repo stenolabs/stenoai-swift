@@ -160,6 +160,24 @@ struct CaptureRecoveryTests {
         ) == ((secondsWritten ?? 0) == 0))
     }
 
+    @Test("a failed start keeps the marker when a file cannot be read")
+    func failedStartKeepsMarkerForUnreadableFile() async throws {
+        let (library, _, root) = try makeLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let meeting = try await library.createMeeting(title: "Synthetic continuation", status: .ready)
+        try CaptureRecovery.requireFinalization(layout: library.layout, meetingID: meeting.id)
+        let file = library.layout.captureDirectory(meeting.id)
+            .appendingPathComponent("\(meeting.id)-microphone-\(UUID()).caf")
+        try Data([0x00, 0x01, 0x02]).write(to: file)
+
+        try CaptureRecovery.withdrawFinalization(layout: library.layout, meetingID: meeting.id)
+
+        #expect(try !CaptureRecovery.requireFinalization(
+            layout: library.layout,
+            meetingID: meeting.id
+        ))
+    }
+
     @Test("stop recovery can adopt before the caller schedules transcription")
     func callerOwnsScheduling() async throws {
         let (library, jobStore, root) = try makeLibrary()
