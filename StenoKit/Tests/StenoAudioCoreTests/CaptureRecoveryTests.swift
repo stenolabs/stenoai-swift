@@ -102,7 +102,7 @@ struct CaptureRecoveryTests {
         #expect(jobs.first { $0.id == previous.id }?.status == earlierJob)
     }
 
-    /// The Mac app continues a meeting without a marker, and the pipeline may
+    /// The marker may be missing when writing it failed, and the pipeline may
     /// replace a failed run over the earlier tracks while recording goes on.
     @Test(
         "no job counts as the run over a continued recording",
@@ -136,6 +136,25 @@ struct CaptureRecoveryTests {
         let jobs = try await jobStore.list()
         #expect(jobs.count == 2)
         #expect(jobs.contains { $0.id != earlier.id && $0.status == .queued })
+    }
+
+    @Test("a failed start keeps the marker only when a track had begun to write", arguments: [false, true])
+    func failedStartWithdrawsMarker(hasCaptureFile: Bool) async throws {
+        let (library, _, root) = try makeLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let meeting = try await library.createMeeting(title: "Synthetic continuation", status: .ready)
+        try CaptureRecovery.requireFinalization(layout: library.layout, meetingID: meeting.id)
+        if hasCaptureFile {
+            _ = try writeCaptureFile(library, meetingID: meeting.id, track: .system)
+        }
+
+        try CaptureRecovery.withdrawFinalization(layout: library.layout, meetingID: meeting.id)
+
+        // Setting the marker again reports whether it was gone.
+        #expect(try CaptureRecovery.requireFinalization(
+            layout: library.layout,
+            meetingID: meeting.id
+        ) == !hasCaptureFile)
     }
 
     @Test("stop recovery can adopt before the caller schedules transcription")

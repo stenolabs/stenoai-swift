@@ -95,6 +95,19 @@ public enum CaptureRecovery {
         }
     }
 
+    /// Call when a continued recording could not start. The marker stays when
+    /// a track had already begun to write, so the next launch adopts its file.
+    public static func withdrawFinalization(layout: LibraryLayout, meetingID: MeetingID) throws {
+        let directory = layout.captureDirectory(meetingID)
+        guard FileManager.default.fileExists(atPath: directory.path) else { return }
+        let hasCaptureFile = try FileManager.default
+            .contentsOfDirectory(atPath: directory.path)
+            .contains { trackFromCaptureFileName($0) != nil }
+        if !hasCaptureFile {
+            try completeFinalization(layout: layout, meetingID: meetingID)
+        }
+    }
+
     @discardableResult
     public static func run(
         library: Library,
@@ -149,7 +162,7 @@ public enum CaptureRecovery {
             }
             guard !files.isEmpty || finalizationIsPending else { continue }
 
-            // The Mac app sets no marker when it continues a meeting.
+            // The marker is missing when it could not be written.
             let addsToEarlierTracks: Bool
             do {
                 let earlierTracks = try await library.listMediaAssets(meetingID: meeting.id)

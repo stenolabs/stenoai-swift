@@ -435,7 +435,7 @@ final class RecordingModel {
             } else {
                 await tearDown()
                 if let newlyMarkedMeetingID {
-                    try? CaptureRecovery.completeFinalization(
+                    try? CaptureRecovery.withdrawFinalization(
                         layout: runtime.library.layout,
                         meetingID: newlyMarkedMeetingID
                     )

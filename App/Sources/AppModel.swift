@@ -2401,6 +2401,7 @@ final class AppModel {
             await releaseNativeGemmaRecordingBarrierAfterCapture()
             return
         }
+        var newlyMarkedMeetingID: MeetingID?
         do {
             // Resolved on every bind attempt rather than once here.
             //
@@ -2484,6 +2485,18 @@ final class AppModel {
                 systemAudioSource: SystemAudioRecorder(),
                 diagnostics: recordingDiagnostics
             )
+            if appendedTimelineOffset > 0 {
+                // After a crash the pipeline may take the meeting on again
+                // for its earlier tracks before launch recovery looks at it.
+                // The marker makes recovery adopt the new files anyway. It only
+                // matters then, so failing to set it must not prevent the
+                // recording.
+                let isNew = try? CaptureRecovery.requireFinalization(
+                    layout: runtime.library.layout,
+                    meetingID: meeting.id
+                )
+                if isNew == true { newlyMarkedMeetingID = meeting.id }
+            }
             try await session.start(
                 silenceAutoStop: PlatformPreferences.silenceAutoStopConfig()
             )
@@ -2616,6 +2629,12 @@ final class AppModel {
             ))
             recordingDiagnostics.flush()
             report(verbatim: Self.message("The recording could not be started.", error))
+            if session == nil, let newlyMarkedMeetingID {
+                try? CaptureRecovery.withdrawFinalization(
+                    layout: runtime.library.layout,
+                    meetingID: newlyMarkedMeetingID
+                )
+            }
             await abortRecordingCleanup()
             if let failedMeetingID {
                 _ = try? await runtime.library.updateMeetingStatus(
@@ -2805,14 +2824,16 @@ final class AppModel {
                         importGenerationID: meeting.processingGenerationID
                     )
                 let decisionStore = ShortRecordingDecisionStore(layout: runtime.library.layout)
-                guard try await decisionStore.schedule(
+                let isEnqueued = try await decisionStore.schedule(
                     job,
                     duration: !stopFailed && kind == .finalASR ? shortRecordingDuration : nil,
                     continuesExistingMeeting: recordingContinuesExistingMeeting,
                     jobStore: runtime.jobStore
-                ) else { continue }
+                )
+                // A saved question about a short recording settles it as well:
+                // the next launch must not answer it for the user.
                 try CaptureRecovery.completeFinalization(layout: runtime.library.layout, meetingID: meetingID)
-                noteJobEnqueued(for: meetingID)
+                if isEnqueued { noteJobEnqueued(for: meetingID) }
             } catch {
                 // Ein fehlgeschlagener Folgelauf darf die Aufnahme nicht
                 // als gescheitert markieren: der Fehler wird gemeldet und
