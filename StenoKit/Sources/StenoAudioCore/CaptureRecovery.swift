@@ -149,6 +149,20 @@ public enum CaptureRecovery {
             }
             guard !files.isEmpty || finalizationIsPending else { continue }
 
+            // The Mac app sets no marker when it continues a meeting.
+            let addsToEarlierTracks: Bool
+            do {
+                let earlierTracks = try await library.listMediaAssets(meetingID: meeting.id)
+                addsToEarlierTracks = !files.isEmpty && !earlierTracks.isEmpty
+            } catch {
+                failures.append(Failure(
+                    meetingID: meeting.id,
+                    stage: .meetingMetadata,
+                    error: error
+                ))
+                continue
+            }
+
             var tracks: [AudioTrack] = []
             for file in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
                 guard let track = trackFromCaptureFileName(file.lastPathComponent) else {
@@ -186,7 +200,6 @@ public enum CaptureRecovery {
                 do {
                     // Persist the need to schedule before moving the last CAF.
                     // A crash after adoption must not strand an unprocessed asset.
-                    // An existing marker keeps its date, see below.
                     try requireFinalization(layout: library.layout, meetingID: meeting.id)
                     _ = try await library.registerCapturedMediaAsset(
                         for: meeting.id,
@@ -221,18 +234,12 @@ public enum CaptureRecovery {
                     $0.kind == .finalASR && $0.meetingID == meeting.id
                         && $0.processingGenerationID == meeting.processingGenerationID
                 }
-                if finalizationIsPending {
-                    // Jobs from before the marker belong to the earlier tracks.
-                    // Even a queued one may only have to commit a result it
-                    // had already computed without the added track.
-                    let markedAt = try FileManager.default.attributesOfItem(
-                        atPath: pending.path
-                    )[.modificationDate] as? Date ?? .distantFuture
-                    if !existing.contains(where: {
-                        $0.status == .queued && $0.createdAt >= markedAt
-                    }) {
-                        try await jobStore.enqueue(Job.finalASR(for: meeting))
-                    }
+                if finalizationIsPending || addsToEarlierTracks {
+                    // Any existing job may have bound its input before the
+                    // added track was there, a queued one included: it may only
+                    // have to commit a finished result. A run too many costs
+                    // time, a missing one would leave the track unprocessed.
+                    try await jobStore.enqueue(Job.finalASR(for: meeting))
                 } else if let failed = existing.first(where: { $0.status == .failed }) {
                     _ = try await jobStore.transition(failed.id, to: .queued)
                 } else if !existing.contains(where: {

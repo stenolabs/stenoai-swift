@@ -102,6 +102,42 @@ struct CaptureRecoveryTests {
         #expect(jobs.first { $0.id == previous.id }?.status == earlierJob)
     }
 
+    /// The Mac app continues a meeting without a marker, and the pipeline may
+    /// replace a failed run over the earlier tracks while recording goes on.
+    @Test(
+        "no job counts as the run over a continued recording",
+        arguments: [Job.Status.queued, .running], [false, true]
+    )
+    func jobsDuringContinuationDoNotCount(
+        status: Job.Status,
+        hasMarker: Bool
+    ) async throws {
+        let (library, jobStore, root) = try makeLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let meeting = try await library.createMeeting(title: "Synthetic continuation", status: .interrupted)
+        _ = try writeCaptureFile(library, meetingID: meeting.id, track: .microphone)
+        _ = try await CaptureRecovery.run(
+            library: library, jobStore: jobStore, onlyMeetingID: meeting.id, scheduleJobs: false
+        )
+        try CaptureRecovery.completeFinalization(layout: library.layout, meetingID: meeting.id)
+        if hasMarker {
+            try CaptureRecovery.requireFinalization(layout: library.layout, meetingID: meeting.id)
+        }
+        let earlier = Job.finalASR(for: meeting)
+        try await jobStore.enqueue(earlier)
+        if status == .running {
+            _ = try await jobStore.transition(earlier.id, to: .running)
+        }
+        _ = try writeCaptureFile(library, meetingID: meeting.id, track: .microphone)
+
+        let report = try await CaptureRecovery.run(library: library, jobStore: jobStore)
+
+        #expect(report.failures.isEmpty)
+        let jobs = try await jobStore.list()
+        #expect(jobs.count == 2)
+        #expect(jobs.contains { $0.id != earlier.id && $0.status == .queued })
+    }
+
     @Test("stop recovery can adopt before the caller schedules transcription")
     func callerOwnsScheduling() async throws {
         let (library, jobStore, root) = try makeLibrary()

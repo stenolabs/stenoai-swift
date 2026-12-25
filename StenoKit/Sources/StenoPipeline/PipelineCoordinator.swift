@@ -1294,32 +1294,37 @@ public actor PipelineCoordinator {
     }
 
     /// True when tracks were added after this final run bound its input and the
-    /// meeting shows something else by now, usually the live text of all
-    /// tracks. Activating the shorter result would hide the added part, for
-    /// good if the run over all tracks fails.
+    /// meeting already offers text for them, usually the live text. The shorter
+    /// result would take its place, for good if the run over all tracks fails.
     ///
-    /// A corrected transcript needs no help: results wait next to it anyway.
+    /// Without such text nothing is lost, and the earlier part gets its final
+    /// transcript as usual.
     private func wouldHideAddedTracks(
         _ source: FinalASRArtifact,
         meetingID: MeetingID,
         transaction: LibraryMutationTransaction
     ) throws -> Bool {
-        let covered = Set(source.tracks.map(\.assetID))
-        let hasAddedTracks = try library.listMediaAssets(
-            meetingID: meetingID,
-            transaction: transaction
-        ).contains { $0.duration > 0 && !covered.contains($0.id) }
-        guard hasAddedTracks,
+        let assets = try library.listMediaAssets(meetingID: meetingID, transaction: transaction)
+        let coveredIDs = Set(source.tracks.map(\.assetID))
+        let covered = assets.filter { coveredIDs.contains($0.id) }
+        guard assets.contains(where: { $0.duration > 0 && !coveredIDs.contains($0.id) }),
               FileManager.default.fileExists(
                   atPath: library.layout.currentRevision(meetingID).path
               ) else { return false }
-        let current = try library.loadCurrentRevision(
+        // Added recordings start where the earlier ones end.
+        let coveredEnd = AppendedTimeline.timelineEnd(of: covered)
+        let pointer = try library.loadCurrentRevisionPointer(
             meetingID: meetingID,
             transaction: transaction
         )
-        if case .userEdit = current.origin { return false }
-        // Speaker turns for exactly the transcript on screen take nothing away.
-        return current.id != source.revisionID
+        return try [pointer.currentRevisionID, pointer.pendingCandidate]
+            .compactMap(\.self)
+            .contains { id in
+                try library.loadRevision(id, meetingID: meetingID, transaction: transaction)
+                    .turns.contains { turn in
+                        turn.segments.contains { $0.start >= coveredEnd }
+                    }
+            }
     }
 
     private func enqueueDownstreamJob(

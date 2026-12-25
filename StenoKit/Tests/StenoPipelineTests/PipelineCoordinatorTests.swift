@@ -60,14 +60,23 @@ struct PipelineCoordinatorTests {
         }
     }
 
-    /// The earlier run ends after the added track and its live text are there.
-    /// Its results must not take the place of the longer text, whether or not
-    /// the run over all tracks succeeds.
+    enum TextOfAddedTrack: CaseIterable {
+        case live
+        case corrected
+        case missing
+    }
+
+    /// The earlier run ends after a track was added. Its results must not take
+    /// the place of text for that track, whether or not the run over all tracks
+    /// succeeds. Without such text the earlier part gets its final transcript.
     @Test(
         "results of an earlier run never hide a track added while it ran",
-        arguments: [false, true]
+        arguments: TextOfAddedTrack.allCases, [false, true]
     )
-    func earlierRunDoesNotHideAddedTrack(nextRunFails: Bool) async throws {
+    func earlierRunDoesNotHideAddedTrack(
+        addedText: TextOfAddedTrack,
+        nextRunFails: Bool
+    ) async throws {
         try await withTemporaryDirectory { root in
             let fixture = try await makePipelineFixture(at: root)
             let continued = Job(
@@ -75,15 +84,30 @@ struct PipelineCoordinatorTests {
                 meetingID: fixture.meeting.id,
                 createdAt: fixture.job.createdAt.addingTimeInterval(1)
             )
+            var blocks = [
+                TranscriptionBlock(
+                    channel: .microphone, text: "First part", start: 0, end: 2, words: []
+                ),
+            ]
+            if addedText != .missing {
+                blocks.append(TranscriptionBlock(
+                    channel: .microphone, text: "Second part", start: 2, end: 4, words: []
+                ))
+            }
             let live = TranscriptMapper.revision(
-                from: TranscriptOutput(localeIdentifier: "de-DE", blocks: [
-                    TranscriptionBlock(
-                        channel: .microphone, text: "Both parts", start: 0, end: 4, words: []
-                    ),
-                ]),
+                from: TranscriptOutput(localeIdentifier: "de-DE", blocks: blocks),
                 meetingID: fixture.meeting.id,
                 origin: .liveProvisional
             )
+            var revisions = [live]
+            if addedText == .corrected {
+                revisions.append(TranscriptRevision(
+                    meetingID: fixture.meeting.id,
+                    origin: .userEdit(live.id),
+                    turns: live.turns
+                ))
+            }
+            let shown = try #require(revisions.last)
             let coordinator = PipelineCoordinator(
                 library: fixture.library,
                 jobStore: fixture.jobStore,
@@ -91,7 +115,7 @@ struct PipelineCoordinatorTests {
                     .micTrack: ContinuingTranscriptionProvider(
                         fixture: fixture,
                         nextJob: continued,
-                        liveText: live,
+                        revisions: revisions,
                         nextRunFails: nextRunFails
                     ),
                     .systemTrack: FakeTranscriptionProvider(behavior: .succeed),
@@ -108,19 +132,29 @@ struct PipelineCoordinatorTests {
             #expect(jobs.first { $0.id == fixture.job.id }?.status == .finished)
             #expect(jobs.first { $0.id == continued.id }?.status
                 == (nextRunFails ? .failed : .finished))
-            // The speaker run of the earlier transcript has run as well.
-            #expect(jobs.filter { $0.kind == .diarization && $0.status == .finished }.count
-                == (nextRunFails ? 1 : 2))
-            let current = try await fixture.library.loadCurrentRevision(
+            #expect(try await fixture.library.loadMeeting(fixture.meeting.id).status == .ready)
+
+            let pointer = try await fixture.library.loadCurrentRevisionPointer(
                 meetingID: fixture.meeting.id
             )
-            if nextRunFails {
-                #expect(current.id == live.id)
-            } else {
-                #expect(current.id != live.id)
-                #expect(current.turns.flatMap(\.segments).count == 3)
+            let result: RevisionID?
+            switch addedText {
+            case .live, .missing:
+                #expect(pointer.pendingCandidate == nil)
+                result = pointer.currentRevisionID == shown.id ? nil : pointer.currentRevisionID
+            case .corrected:
+                #expect(pointer.currentRevisionID == shown.id)
+                result = pointer.pendingCandidate
             }
-            #expect(try await fixture.library.loadMeeting(fixture.meeting.id).status == .ready)
+            var trackTexts = 0
+            if let result {
+                trackTexts = try await fixture.library.loadRevision(
+                    result,
+                    meetingID: fixture.meeting.id
+                ).turns.flatMap(\.segments).count
+            }
+            let expected = nextRunFails ? (addedText == .missing ? 2 : 0) : 3
+            #expect(trackTexts == expected)
         }
     }
 
@@ -1715,7 +1749,7 @@ private actor ContinuingTranscriptionProvider: TranscriptionProvider {
     )
     private let fixture: PipelineFixture
     private let nextJob: Job
-    private let liveText: TranscriptRevision
+    private let revisions: [TranscriptRevision]
     private let nextRunFails: Bool
     private let transcriber = FakeTranscriptionProvider(behavior: .succeed)
     private var hasContinued = false
@@ -1723,12 +1757,12 @@ private actor ContinuingTranscriptionProvider: TranscriptionProvider {
     init(
         fixture: PipelineFixture,
         nextJob: Job,
-        liveText: TranscriptRevision,
+        revisions: [TranscriptRevision],
         nextRunFails: Bool
     ) {
         self.fixture = fixture
         self.nextJob = nextJob
-        self.liveText = liveText
+        self.revisions = revisions
         self.nextRunFails = nextRunFails
     }
 
@@ -1751,7 +1785,9 @@ private actor ContinuingTranscriptionProvider: TranscriptionProvider {
                 sampleRate: 48_000,
                 duration: 2
             )
-            _ = try await fixture.library.appendRevision(liveText)
+            for revision in revisions {
+                _ = try await fixture.library.appendRevision(revision)
+            }
             try await fixture.jobStore.enqueue(nextJob)
         } else if nextRunFails {
             throw FakeTranscriptionError.failed
