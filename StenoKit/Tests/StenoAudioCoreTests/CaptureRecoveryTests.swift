@@ -69,7 +69,7 @@ struct CaptureRecoveryTests {
     @Test(
         "a crash after continuing a meeting still queues a run over the added track",
         arguments: [Meeting.Status.ready, .processing, .interrupted],
-        [Job.Status.running, .finished]
+        [Job.Status.queued, .running, .finished, .failed]
     )
     func continuedMeetingQueuesFreshJob(
         status: Meeting.Status,
@@ -81,9 +81,11 @@ struct CaptureRecoveryTests {
         _ = try writeCaptureFile(library, meetingID: meeting.id, track: .microphone)
         _ = try await CaptureRecovery.run(library: library, jobStore: jobStore)
         let previous = try #require(try await jobStore.list().first)
-        _ = try await jobStore.transition(previous.id, to: .running)
-        if earlierJob == .finished {
-            _ = try await jobStore.transition(previous.id, to: .finished)
+        if earlierJob != .queued {
+            _ = try await jobStore.transition(previous.id, to: .running)
+        }
+        if earlierJob == .finished || earlierJob == .failed {
+            _ = try await jobStore.transition(previous.id, to: earlierJob)
         }
 
         try CaptureRecovery.requireFinalization(layout: library.layout, meetingID: meeting.id)
@@ -97,6 +99,7 @@ struct CaptureRecoveryTests {
         #expect(try await library.listMediaAssets(meetingID: meeting.id).count == 2)
         #expect(jobs.count == 2)
         #expect(jobs.contains { $0.id != previous.id && $0.status == .queued })
+        #expect(jobs.first { $0.id == previous.id }?.status == earlierJob)
     }
 
     @Test("stop recovery can adopt before the caller schedules transcription")

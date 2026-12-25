@@ -67,14 +67,24 @@ public enum CaptureRecovery {
         layout.captureDirectory(meetingID).appendingPathComponent(".recovery-pending")
     }
 
-    /// Call when a meeting that already has originals is being recorded into
-    /// again. Its earlier final run would otherwise look like the one that is
-    /// still missing after a crash.
-    public static func requireFinalization(layout: LibraryLayout, meetingID: MeetingID) throws {
-        try AtomicFile.write(
-            Data("pending".utf8),
-            to: pendingURL(layout: layout, meetingID: meetingID)
+    /// Call before recording into a meeting that already has originals. Its
+    /// earlier final run would otherwise look like the one that is still
+    /// missing after a crash.
+    ///
+    /// Returns false when an earlier call or recovery already left the marker.
+    @discardableResult
+    public static func requireFinalization(
+        layout: LibraryLayout,
+        meetingID: MeetingID
+    ) throws -> Bool {
+        let url = pendingURL(layout: layout, meetingID: meetingID)
+        guard !FileManager.default.fileExists(atPath: url.path) else { return false }
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
         )
+        try AtomicFile.write(Data("pending".utf8), to: url)
+        return true
     }
 
     /// Call only after a follow-up job has been persisted successfully.
@@ -114,7 +124,8 @@ public enum CaptureRecovery {
             let pending = pendingURL(layout: library.layout, meetingID: meeting.id)
             let finalizationIsPending = FileManager.default.fileExists(atPath: pending.path)
             guard meeting.status == .interrupted
-                || (meeting.status != .recording && finalizationIsPending)
+                || (finalizationIsPending
+                    && (meeting.status == .ready || meeting.status == .processing))
             else { continue }
 
             let captureDirectory = library.layout.captureDirectory(meeting.id)
@@ -175,7 +186,8 @@ public enum CaptureRecovery {
                 do {
                     // Persist the need to schedule before moving the last CAF.
                     // A crash after adoption must not strand an unprocessed asset.
-                    try AtomicFile.write(Data("pending".utf8), to: pending)
+                    // An existing marker keeps its date, see below.
+                    try requireFinalization(layout: library.layout, meetingID: meeting.id)
                     _ = try await library.registerCapturedMediaAsset(
                         for: meeting.id,
                         sourceURL: file,
@@ -209,11 +221,23 @@ public enum CaptureRecovery {
                     $0.kind == .finalASR && $0.meetingID == meeting.id
                         && $0.processingGenerationID == meeting.processingGenerationID
                 }
-                if let failed = existing.first(where: { $0.status == .failed }) {
+                if finalizationIsPending {
+                    // Jobs from before the marker belong to the earlier tracks.
+                    // Even a queued one may only have to commit a result it
+                    // had already computed without the added track.
+                    let markedAt = try FileManager.default.attributesOfItem(
+                        atPath: pending.path
+                    )[.modificationDate] as? Date ?? .distantFuture
+                    if !existing.contains(where: {
+                        $0.status == .queued && $0.createdAt >= markedAt
+                    }) {
+                        try await jobStore.enqueue(Job.finalASR(for: meeting))
+                    }
+                } else if let failed = existing.first(where: { $0.status == .failed }) {
                     _ = try await jobStore.transition(failed.id, to: .queued)
-                } else if !existing.contains(where: { $0.status == .queued }) {
-                    // A running job does not count: it bound its input before
-                    // the adopted track was there.
+                } else if !existing.contains(where: {
+                    $0.status == .queued || $0.status == .running
+                }) {
                     try await jobStore.enqueue(
                         Job.finalASR(for: meeting)
                     )

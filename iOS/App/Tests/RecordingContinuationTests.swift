@@ -83,14 +83,22 @@ struct RecordingContinuationTests {
             .load(meetingID) == nil)
     }
 
-    @Test("a failed attempt keeps the offer and leaves the processing alone")
-    func failedContinuationChangesNothing() async throws {
+    /// Once before the capture is prepared, once after the recovery marker is set.
+    @Test(
+        "a failed attempt keeps the offer and leaves the processing alone",
+        arguments: [false, true]
+    )
+    func failedContinuationChangesNothing(diskIsFull: Bool) async throws {
         let fixture = try await Fixture()
         defer { fixture.remove() }
         try await fixture.startAndInterrupt()
         let continuation = try #require(fixture.model.continuation)
         let jobs = try await fixture.jobStore.list()
-        fixture.device.refusesSession = true
+        if diskIsFull {
+            fixture.device.disk.fill()
+        } else {
+            fixture.device.refusesSession = true
+        }
 
         await fixture.model.continueInterruptedRecording()
 
@@ -101,8 +109,18 @@ struct RecordingContinuationTests {
         #expect(fixture.model.continuation == continuation)
         #expect(try await fixture.jobStore.list() == jobs)
         #expect(try await fixture.library.loadMeeting(continuation.meetingID).status == .ready)
+        // No marker either: the next launch has nothing to make up for.
+        #expect(try CaptureRecovery.requireFinalization(
+            layout: fixture.library.layout,
+            meetingID: continuation.meetingID
+        ))
+        try CaptureRecovery.completeFinalization(
+            layout: fixture.library.layout,
+            meetingID: continuation.meetingID
+        )
 
         fixture.device.refusesSession = false
+        fixture.device.disk.free()
         await fixture.model.continueInterruptedRecording()
         #expect(fixture.model.state == .recording)
         await fixture.model.stop()
@@ -410,6 +428,10 @@ private final class FakeDisk: @unchecked Sendable {
 
     func fill() {
         lock.withLock { bytes = 0 }
+    }
+
+    func free() {
+        lock.withLock { bytes = 3_000_000_000 }
     }
 }
 

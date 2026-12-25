@@ -307,6 +307,7 @@ final class RecordingModel {
         // Set once a continued recording captures: from then on there is audio
         // to save, even if the start fails after all.
         var continuationIsCapturing = false
+        var newlyMarkedMeetingID: MeetingID?
 
         do {
             let sessionEvents = await capture.sessionEvents()
@@ -349,6 +350,16 @@ final class RecordingModel {
                 activityManager: capture.makeActivityManager(),
                 availableDiskBytes: capture.availableDiskBytes
             )
+            if let existingMeetingID {
+                // Before the microphone opens, so a crash at any later point
+                // leads to a final run over all tracks. Only matters after a
+                // crash, so failing to note it must not prevent the capture.
+                let isNew = try? CaptureRecovery.requireFinalization(
+                    layout: runtime.library.layout,
+                    meetingID: existingMeetingID
+                )
+                if isNew == true { newlyMarkedMeetingID = existingMeetingID }
+            }
             try await session.start()
 
             self.session = session
@@ -377,12 +388,6 @@ final class RecordingModel {
             if existingMeetingID != nil {
                 await finalizer.reopen(meeting.id)
                 _ = try await runtime.library.updateMeetingStatus(meeting.id, to: .recording)
-                // Only matters after a crash, so failing to note it must not end
-                // the capture.
-                try? CaptureRecovery.requireFinalization(
-                    layout: runtime.library.layout,
-                    meetingID: meeting.id
-                )
             }
 
             do {
@@ -422,11 +427,20 @@ final class RecordingModel {
                 sessions: notesSessions
             )
         } catch {
-            state = .failed(error.localizedDescription)
+            // The state changes last: until the capture is closed, nothing else
+            // may start or continue.
             if continuationIsCapturing {
                 await performStop()
+                if state == .idle { state = .failed(error.localizedDescription) }
             } else {
                 await tearDown()
+                if let newlyMarkedMeetingID {
+                    try? CaptureRecovery.completeFinalization(
+                        layout: runtime.library.layout,
+                        meetingID: newlyMarkedMeetingID
+                    )
+                }
+                state = .failed(error.localizedDescription)
                 didBecomeIdle?()
             }
         }

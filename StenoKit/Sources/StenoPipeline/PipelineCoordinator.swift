@@ -870,10 +870,6 @@ public actor PipelineCoordinator {
         for job: Job,
         committed: CommittedRun<FinalASRArtifact>
     ) async throws {
-        if try await isSuperseded(committed.artifact, for: job) {
-            try await cancelSuperseded(job)
-            return
-        }
         let mapped = TranscriptMapper.revision(
             from: committed.artifact.tracks.map(\.output),
             meetingID: job.meetingID,
@@ -890,7 +886,8 @@ public actor PipelineCoordinator {
         try await appendRevisionIfNeeded(
             for: job,
             revision,
-            runID: committed.run.id
+            runID: committed.run.id,
+            source: committed.artifact
         )
         try await enqueueDownstreamJob(
             after: job,
@@ -900,52 +897,9 @@ public actor PipelineCoordinator {
         try await finish(job: job)
     }
 
-    /// True when tracks were added after this final run bound its input and a
-    /// newer run is there to cover them. Activating the older result would
-    /// hide the added part, for good if the newer run fails.
-    private func isSuperseded(
-        _ source: FinalASRArtifact,
-        for job: Job
-    ) async throws -> Bool {
-        let covered = Set(source.tracks.map(\.assetID))
-        let current = try await library.listMediaAssets(meetingID: job.meetingID)
-            .filter { $0.duration > 0 }
-        guard current.contains(where: { !covered.contains($0.id) }) else { return false }
-        let runs = try await jobStore.list().filter {
-            $0.kind == .finalASR
-                && $0.meetingID == job.meetingID
-                && $0.processingGenerationID == job.processingGenerationID
-        }
-        guard let sourceJob = runs.first(where: { $0.id == source.jobID }) else { return false }
-        return runs.contains { $0.createdAt > sourceJob.createdAt }
-    }
-
-    /// Only the automatic follow-up can be superseded. Speakers the user asked
-    /// for are detected on exactly the transcript the user is looking at.
-    private func diarizationIsSuperseded(
-        _ source: FinalASRArtifact,
-        for job: Job
-    ) async throws -> Bool {
-        guard job.id == StablePipelineIdentifiers.downstreamJobID(
-            after: source.jobID,
-            kind: .diarization
-        ) else { return false }
-        return try await isSuperseded(source, for: job)
-    }
-
-    /// Cancelled rather than finished, because there is no result to show.
-    private func cancelSuperseded(_ job: Job) async throws {
-        _ = try await jobStore.transition(job.id, to: .cancelled)
-        try await settleMeetingStatus(after: job, whenNoActiveJobs: .ready)
-    }
-
     private func executeDiarization(_ job: Job) async throws {
         try await setMeetingStatus(.processing, for: job)
         let source = try loadFinalASRSource(for: job)
-        if try await diarizationIsSuperseded(source.artifact, for: job) {
-            try await cancelSuperseded(job)
-            return
-        }
 
         if let committed = try withCurrentMeetingGeneration(for: job, { transaction in
             try runStore.loadCommitted(
@@ -1131,10 +1085,6 @@ public actor PipelineCoordinator {
         committed: CommittedRun<DiarizationArtifact>,
         source: FinalASRArtifact
     ) async throws {
-        if try await diarizationIsSuperseded(source, for: job) {
-            try await cancelSuperseded(job)
-            return
-        }
         let diarizationByAsset = Dictionary(
             uniqueKeysWithValues: committed.artifact.tracks.map { ($0.assetID, $0) }
         )
@@ -1179,7 +1129,8 @@ public actor PipelineCoordinator {
         try await appendRevisionIfNeeded(
             for: job,
             revision,
-            runID: committed.run.id
+            runID: committed.run.id,
+            source: source
         )
         try await enqueueDownstreamJob(
             after: job,
@@ -1313,7 +1264,8 @@ public actor PipelineCoordinator {
     private func appendRevisionIfNeeded(
         for job: Job,
         _ revision: TranscriptRevision,
-        runID: RunID
+        runID: RunID,
+        source: FinalASRArtifact
     ) async throws {
         try withCurrentMeetingGeneration(for: job) { transaction in
             let revisionURL = library.layout.revision(
@@ -1329,10 +1281,45 @@ public actor PipelineCoordinator {
                 guard existing == revision else {
                     throw PipelineError.invalidRunArtifact(runID)
                 }
+            } else if try wouldHideAddedTracks(
+                source,
+                meetingID: job.meetingID,
+                transaction: transaction
+            ) {
+                try library.archiveRevision(revision, transaction: transaction)
             } else {
                 _ = try library.appendRevision(revision, transaction: transaction)
             }
         }
+    }
+
+    /// True when tracks were added after this final run bound its input and the
+    /// meeting shows something else by now, usually the live text of all
+    /// tracks. Activating the shorter result would hide the added part, for
+    /// good if the run over all tracks fails.
+    ///
+    /// A corrected transcript needs no help: results wait next to it anyway.
+    private func wouldHideAddedTracks(
+        _ source: FinalASRArtifact,
+        meetingID: MeetingID,
+        transaction: LibraryMutationTransaction
+    ) throws -> Bool {
+        let covered = Set(source.tracks.map(\.assetID))
+        let hasAddedTracks = try library.listMediaAssets(
+            meetingID: meetingID,
+            transaction: transaction
+        ).contains { $0.duration > 0 && !covered.contains($0.id) }
+        guard hasAddedTracks,
+              FileManager.default.fileExists(
+                  atPath: library.layout.currentRevision(meetingID).path
+              ) else { return false }
+        let current = try library.loadCurrentRevision(
+            meetingID: meetingID,
+            transaction: transaction
+        )
+        if case .userEdit = current.origin { return false }
+        // Speaker turns for exactly the transcript on screen take nothing away.
+        return current.id != source.revisionID
     }
 
     private func enqueueDownstreamJob(
