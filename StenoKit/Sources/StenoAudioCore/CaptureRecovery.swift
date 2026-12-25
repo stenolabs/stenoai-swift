@@ -67,6 +67,26 @@ public enum CaptureRecovery {
         layout.captureDirectory(meetingID).appendingPathComponent(".recovery-pending")
     }
 
+    /// Call before recording into a meeting that already has originals. Its
+    /// earlier final run would otherwise look like the one that is still
+    /// missing after a crash.
+    ///
+    /// Returns false when an earlier call or recovery already left the marker.
+    @discardableResult
+    public static func requireFinalization(
+        layout: LibraryLayout,
+        meetingID: MeetingID
+    ) throws -> Bool {
+        let url = pendingURL(layout: layout, meetingID: meetingID)
+        guard !FileManager.default.fileExists(atPath: url.path) else { return false }
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try AtomicFile.write(Data("pending".utf8), to: url)
+        return true
+    }
+
     /// Call only after a follow-up job has been persisted successfully.
     public static func completeFinalization(layout: LibraryLayout, meetingID: MeetingID) throws {
         let url = pendingURL(layout: layout, meetingID: meetingID)
@@ -97,7 +117,16 @@ public enum CaptureRecovery {
                 ))
                 continue
             }
-            guard meeting.status == .interrupted else { continue }
+            // The launch sweep marks a crashed recording as interrupted. Two
+            // things can move a continued one on before this runs: its stop
+            // had already registered the track, or the pipeline has resumed an
+            // earlier job. The marker still says that a final run is missing.
+            let pending = pendingURL(layout: library.layout, meetingID: meeting.id)
+            let finalizationIsPending = FileManager.default.fileExists(atPath: pending.path)
+            guard meeting.status == .interrupted
+                || (finalizationIsPending
+                    && (meeting.status == .ready || meeting.status == .processing))
+            else { continue }
 
             let captureDirectory = library.layout.captureDirectory(meeting.id)
             let files: [URL]
@@ -118,8 +147,21 @@ public enum CaptureRecovery {
                 ))
                 continue
             }
-            let pending = pendingURL(layout: library.layout, meetingID: meeting.id)
-            guard !files.isEmpty || FileManager.default.fileExists(atPath: pending.path) else { continue }
+            guard !files.isEmpty || finalizationIsPending else { continue }
+
+            // The Mac app sets no marker when it continues a meeting.
+            let addsToEarlierTracks: Bool
+            do {
+                let earlierTracks = try await library.listMediaAssets(meetingID: meeting.id)
+                addsToEarlierTracks = !files.isEmpty && !earlierTracks.isEmpty
+            } catch {
+                failures.append(Failure(
+                    meetingID: meeting.id,
+                    stage: .meetingMetadata,
+                    error: error
+                ))
+                continue
+            }
 
             var tracks: [AudioTrack] = []
             for file in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
@@ -158,7 +200,7 @@ public enum CaptureRecovery {
                 do {
                     // Persist the need to schedule before moving the last CAF.
                     // A crash after adoption must not strand an unprocessed asset.
-                    try AtomicFile.write(Data("pending".utf8), to: pending)
+                    try requireFinalization(layout: library.layout, meetingID: meeting.id)
                     _ = try await library.registerCapturedMediaAsset(
                         for: meeting.id,
                         sourceURL: file,
@@ -192,7 +234,13 @@ public enum CaptureRecovery {
                     $0.kind == .finalASR && $0.meetingID == meeting.id
                         && $0.processingGenerationID == meeting.processingGenerationID
                 }
-                if let failed = existing.first(where: { $0.status == .failed }) {
+                if finalizationIsPending || addsToEarlierTracks {
+                    // Any existing job may have bound its input before the
+                    // added track was there, a queued one included: it may only
+                    // have to commit a finished result. A run too many costs
+                    // time, a missing one would leave the track unprocessed.
+                    try await jobStore.enqueue(Job.finalASR(for: meeting))
+                } else if let failed = existing.first(where: { $0.status == .failed }) {
                     _ = try await jobStore.transition(failed.id, to: .queued)
                 } else if !existing.contains(where: {
                     $0.status == .queued || $0.status == .running

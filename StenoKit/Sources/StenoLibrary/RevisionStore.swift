@@ -83,6 +83,21 @@ public extension Library {
         )
     }
 
+    /// Stores a revision without showing it. The result of a run is kept, but
+    /// the current transcript and a waiting candidate stay what they are.
+    package nonisolated func archiveRevision(
+        _ revision: TranscriptRevision,
+        transaction: LibraryMutationTransaction
+    ) throws {
+        try transaction.validate(layout: layout)
+        _ = try loadMeeting(revision.meetingID, transaction: transaction)
+        let url = layout.revision(revision.meetingID, revisionID: revision.id)
+        guard !FileManager.default.fileExists(atPath: url.path) else {
+            throw LibraryError.documentAlreadyExists(url)
+        }
+        try JSONDocumentStore.write(revision, to: url)
+    }
+
     private nonisolated func appendRevisionWithoutMutationLock(
         _ revision: TranscriptRevision,
         interruptAfterRevisionWrite: Bool,

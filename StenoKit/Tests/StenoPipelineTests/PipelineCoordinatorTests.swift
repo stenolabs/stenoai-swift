@@ -35,6 +35,129 @@ struct PipelineCoordinatorTests {
         }
     }
 
+    @Test("processing an earlier track leaves a continued recording marked as recording")
+    func processingLeavesContinuedRecordingStatusAlone() async throws {
+        try await withTemporaryDirectory { root in
+            let fixture = try await makePipelineFixture(at: root)
+            _ = try await fixture.library.updateMeetingStatus(fixture.meeting.id, to: .recording)
+            let coordinator = PipelineCoordinator(
+                library: fixture.library,
+                jobStore: fixture.jobStore,
+                providers: [
+                    .micTrack: FakeTranscriptionProvider(behavior: .succeed),
+                    .systemTrack: FakeTranscriptionProvider(behavior: .succeed),
+                ],
+                diarizationProvider: FakeDiarizationProvider(behavior: .succeed),
+                locale: Locale(identifier: "de-DE")
+            )
+
+            await coordinator.start()
+            try await coordinator.waitUntilIdle()
+            await coordinator.stop()
+
+            #expect(try await fixture.jobStore.load(fixture.job.id).status == .finished)
+            #expect(try await fixture.library.loadMeeting(fixture.meeting.id).status == .recording)
+        }
+    }
+
+    enum TextOfAddedTrack: CaseIterable {
+        case live
+        case corrected
+        case missing
+    }
+
+    /// The earlier run ends after a track was added. Its results must not take
+    /// the place of text for that track, whether or not the run over all tracks
+    /// succeeds. Without such text the earlier part gets its final transcript.
+    @Test(
+        "results of an earlier run never hide a track added while it ran",
+        arguments: TextOfAddedTrack.allCases, [false, true]
+    )
+    func earlierRunDoesNotHideAddedTrack(
+        addedText: TextOfAddedTrack,
+        nextRunFails: Bool
+    ) async throws {
+        try await withTemporaryDirectory { root in
+            let fixture = try await makePipelineFixture(at: root)
+            let continued = Job(
+                kind: .finalASR,
+                meetingID: fixture.meeting.id,
+                createdAt: fixture.job.createdAt.addingTimeInterval(1)
+            )
+            var blocks = [
+                TranscriptionBlock(
+                    channel: .microphone, text: "First part", start: 0, end: 2, words: []
+                ),
+            ]
+            if addedText != .missing {
+                blocks.append(TranscriptionBlock(
+                    channel: .microphone, text: "Second part", start: 2, end: 4, words: []
+                ))
+            }
+            let live = TranscriptMapper.revision(
+                from: TranscriptOutput(localeIdentifier: "de-DE", blocks: blocks),
+                meetingID: fixture.meeting.id,
+                origin: .liveProvisional
+            )
+            var revisions = [live]
+            if addedText == .corrected {
+                revisions.append(TranscriptRevision(
+                    meetingID: fixture.meeting.id,
+                    origin: .userEdit(live.id),
+                    turns: live.turns
+                ))
+            }
+            let shown = try #require(revisions.last)
+            let coordinator = PipelineCoordinator(
+                library: fixture.library,
+                jobStore: fixture.jobStore,
+                providers: [
+                    .micTrack: ContinuingTranscriptionProvider(
+                        fixture: fixture,
+                        nextJob: continued,
+                        revisions: revisions,
+                        nextRunFails: nextRunFails
+                    ),
+                    .systemTrack: FakeTranscriptionProvider(behavior: .succeed),
+                ],
+                diarizationProvider: FakeDiarizationProvider(behavior: .succeed),
+                locale: Locale(identifier: "de-DE")
+            )
+
+            await coordinator.start()
+            try await coordinator.waitUntilIdle()
+            await coordinator.stop()
+
+            let jobs = try await fixture.jobStore.list()
+            #expect(jobs.first { $0.id == fixture.job.id }?.status == .finished)
+            #expect(jobs.first { $0.id == continued.id }?.status
+                == (nextRunFails ? .failed : .finished))
+            #expect(try await fixture.library.loadMeeting(fixture.meeting.id).status == .ready)
+
+            let pointer = try await fixture.library.loadCurrentRevisionPointer(
+                meetingID: fixture.meeting.id
+            )
+            let result: RevisionID?
+            switch addedText {
+            case .live, .missing:
+                #expect(pointer.pendingCandidate == nil)
+                result = pointer.currentRevisionID == shown.id ? nil : pointer.currentRevisionID
+            case .corrected:
+                #expect(pointer.currentRevisionID == shown.id)
+                result = pointer.pendingCandidate
+            }
+            var trackTexts = 0
+            if let result {
+                trackTexts = try await fixture.library.loadRevision(
+                    result,
+                    meetingID: fixture.meeting.id
+                ).turns.flatMap(\.segments).count
+            }
+            let expected = nextRunFails ? (addedText == .missing ? 2 : 0) : 3
+            #expect(trackTexts == expected)
+        }
+    }
+
     @Test("a clone cleanup failure is visible and retried by the next startup")
     func cloneCleanupFailureIsVisibleAndRetryable() async throws {
         try await withTemporaryDirectory { root in
@@ -1613,5 +1736,62 @@ private actor CompletionProbe {
 
     func isCompleted() -> Bool {
         completed
+    }
+}
+
+/// Adds a track and queues the next final run while the first one is running,
+/// the way continuing a recording does.
+private actor ContinuingTranscriptionProvider: TranscriptionProvider {
+    nonisolated let descriptor = EngineDescriptor(
+        name: "FakeASR",
+        version: "1.0",
+        modelVersion: "fixture"
+    )
+    private let fixture: PipelineFixture
+    private let nextJob: Job
+    private let revisions: [TranscriptRevision]
+    private let nextRunFails: Bool
+    private let transcriber = FakeTranscriptionProvider(behavior: .succeed)
+    private var hasContinued = false
+
+    init(
+        fixture: PipelineFixture,
+        nextJob: Job,
+        revisions: [TranscriptRevision],
+        nextRunFails: Bool
+    ) {
+        self.fixture = fixture
+        self.nextJob = nextJob
+        self.revisions = revisions
+        self.nextRunFails = nextRunFails
+    }
+
+    func liveSession(
+        format: AudioFormat,
+        locale: Locale
+    ) async throws -> any LiveTranscriptionSession {
+        try await transcriber.liveSession(format: format, locale: locale)
+    }
+
+    func transcribeFile(_ url: URL, locale: Locale) async throws -> TranscriptOutput {
+        if !hasContinued {
+            hasContinued = true
+            let source = fixture.root.appendingPathComponent("continued.caf")
+            try Data(MediaAsset.Kind.micTrack.rawValue.utf8).write(to: source)
+            _ = try await fixture.library.registerMediaAsset(
+                for: fixture.meeting.id,
+                sourceURL: source,
+                kind: .micTrack,
+                sampleRate: 48_000,
+                duration: 2
+            )
+            for revision in revisions {
+                _ = try await fixture.library.appendRevision(revision)
+            }
+            try await fixture.jobStore.enqueue(nextJob)
+        } else if nextRunFails {
+            throw FakeTranscriptionError.failed
+        }
+        return try await transcriber.transcribeFile(url, locale: locale)
     }
 }

@@ -9,6 +9,7 @@ import SwiftUI
 struct ContentView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.scenePhase) private var scenePhase
     @State private var meetingTransferSceneID = MeetingTransferSceneID()
     @State private var restoreFailure: String?
     @State private var dismissedUndoID: UUID?
@@ -30,6 +31,7 @@ struct ContentView: View {
                 RecordingStrip { router.selection = .recording }
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
+            interruptionBanner
             startupBanners
             trashUndoBanner
             splitView
@@ -39,6 +41,9 @@ struct ContentView: View {
         } message: { Text(restoreFailure ?? "") }
         .animation(.default, value: model.recording.isActive)
         .focusedSceneValue(router)
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            if phase == .active { model.recording.withdrawStopNotification() }
+        }
         .alert(
             router.meetingActionAlert?.title ?? "Meeting",
             isPresented: meetingActionAlertIsPresented
@@ -79,6 +84,33 @@ struct ContentView: View {
         ) {
             MeetingTransferImportSheet(sceneID: meetingTransferSceneID)
                 .environment(model)
+        }
+    }
+
+    /// The strip disappears together with the recording. Without this, a
+    /// recording that ended while the user was elsewhere in the app would
+    /// look exactly like one that never ran.
+    @ViewBuilder
+    private var interruptionBanner: some View {
+        if model.canContinueInterruptedRecording, router.selection != .recording {
+            HStack(spacing: 12) {
+                Label("The recording was interrupted.", systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                Spacer(minLength: 0)
+                Button("Continue recording") {
+                    Task {
+                        if await model.continueInterruptedRecording() { router.selection = .recording }
+                    }
+                }
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("recording-continue-banner")
+                Button("Dismiss", systemImage: "xmark") { model.recording.dismissInterruption() }
+                    .labelStyle(.iconOnly)
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+            .font(.callout)
+            .padding(.horizontal)
+            .background(.bar)
         }
     }
 

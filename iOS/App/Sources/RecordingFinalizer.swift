@@ -13,6 +13,14 @@ actor RecordingFinalizer {
     private var inFlight: [MeetingID: Task<Void, Error>] = [:]
     private var completed: Set<MeetingID> = []
 
+    /// Lets a meeting be finalized once more, because audio is being added to
+    /// it. Without this the second stop would count as a duplicate of the first
+    /// and the added audio would never be transcribed.
+    func reopen(_ meetingID: MeetingID) {
+        completed.remove(meetingID)
+        prepared[meetingID] = nil
+    }
+
     func finalize(
         meeting: Meeting,
         output: TranscriptOutput?,
@@ -29,9 +37,21 @@ actor RecordingFinalizer {
             return
         }
 
+        let requiresConfirmation = recordedDuration.map(
+            ShortRecordingDecision.requiresConfirmation
+        ) == true
+        let earlier = await Self.earlierTranscript(of: meetingID, in: library)
+        // The check above suspends. A duplicate call may have got here first.
+        if completed.contains(meetingID) { return }
+        if let inFlight = inFlight[meetingID] {
+            try await inFlight.value
+            return
+        }
+
         let work = prepared[meetingID] ?? Self.prepare(
             meeting: meeting,
-            output: recordedDuration.map(ShortRecordingDecision.requiresConfirmation) == true ? nil : output
+            output: requiresConfirmation ? nil : output,
+            earlier: earlier
         )
         prepared[meetingID] = work
 
@@ -62,23 +82,74 @@ actor RecordingFinalizer {
         }
     }
 
+    private enum EarlierTranscript {
+        case absent
+        case revision(TranscriptRevision)
+        case unreadable
+    }
+
+    private static func earlierTranscript(
+        of meetingID: MeetingID,
+        in library: Library
+    ) async -> EarlierTranscript {
+        guard FileManager.default.fileExists(
+            atPath: library.layout.currentRevision(meetingID).path
+        ) else { return .absent }
+        guard let revision = try? await library.loadCurrentRevision(meetingID: meetingID) else {
+            return .unreadable
+        }
+        return .revision(revision)
+    }
+
     private static func prepare(
         meeting: Meeting,
-        output: TranscriptOutput?
+        output: TranscriptOutput?,
+        earlier: EarlierTranscript
     ) -> Prepared {
-        let revision: TranscriptRevision?
+        var revision: TranscriptRevision?
         if let output, !output.blocks.isEmpty {
-            revision = TranscriptMapper.revision(
+            let live = TranscriptMapper.revision(
                 from: output,
                 meetingID: meeting.id,
                 origin: .liveProvisional
             )
-        } else {
-            revision = nil
+            switch earlier {
+            case .absent:
+                revision = live
+            case .revision(let current):
+                revision = continued(current, with: live)
+            case .unreadable:
+                // Replacing a transcript that cannot be read could bury a
+                // correction. The final run still covers the new audio.
+                revision = nil
+            }
         }
         return Prepared(
             revision: revision,
             job: Job.finalASR(for: meeting)
+        )
+    }
+
+    /// Puts the live text of a continued recording behind the transcript the
+    /// meeting already has, so neither is lost if the final run fails.
+    ///
+    /// A corrected transcript stays a correction. The final run then becomes a
+    /// candidate the user decides on instead of replacing it.
+    private static func continued(
+        _ current: TranscriptRevision,
+        with live: TranscriptRevision
+    ) -> TranscriptRevision {
+        let origin: TranscriptOrigin = if case .userEdit = current.origin {
+            .userEdit(current.id)
+        } else {
+            .liveProvisional
+        }
+        return TranscriptRevision(
+            id: live.id,
+            meetingID: live.meetingID,
+            createdAt: live.createdAt,
+            origin: origin,
+            turns: current.turns + live.turns
         )
     }
 

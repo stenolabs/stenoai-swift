@@ -877,6 +877,26 @@ final class AppModel {
         return true
     }
 
+    /// Whether the interrupted recording can still be picked up. A meeting
+    /// deleted in the meantime must not be recorded into.
+    var canContinueInterruptedRecording: Bool {
+        guard let continuation = recording.continuation else { return false }
+        return !recording.isActive
+            && canStartRecording
+            && !libraryActionIsInFlight
+            && !removedMeetingIDs.contains(continuation.meetingID)
+    }
+
+    @discardableResult
+    func continueInterruptedRecording() async -> Bool {
+        guard canContinueInterruptedRecording else { return false }
+        await beforeRecordingStart()
+        guard canContinueInterruptedRecording else { return false }
+        await recording.continueInterruptedRecording()
+        await reloadMeetings()
+        return true
+    }
+
     func recordingDidBecomeIdle() async {
         while !recording.isActive,
               let recovery = pendingRuntimeRecoveryAfterRecording {
@@ -1341,6 +1361,7 @@ final class AppModel {
         }
 
         removedMeetingIDs.insert(meetingID)
+        if recording.continuation?.meetingID == meetingID { recording.dismissInterruption() }
         notesSessions.completeMeetingRemoval(meetingID)
         clearReviewStateAfterMeetingRemoval(meetingID)
         meetings.removeAll { $0.id == meetingID }

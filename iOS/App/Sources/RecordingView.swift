@@ -15,8 +15,11 @@ import SwiftUI
 ///   name would create exactly the false certainty the final run corrects.
 /// - No live summary, no waveform, no animation beyond the level. Movement
 ///   draws the eye and says nothing the level does not.
-/// - No sounds and no notifications. A banner over a shared screen would be
-///   worse than any problem it reports.
+/// - No sounds, and no notifications while the app is in front. A banner over
+///   a shared screen would be worse than most problems it reports. The one
+///   exception is a recording that ended on its own behind a locked screen or
+///   another app: nothing else would tell the user, and every further minute
+///   is lost. See `SystemRecordingStopNotifier`.
 ///
 /// Width changes the arrangement, never the content. On a wide screen the
 /// controls stop being stretched across an arm's length of glass and the text
@@ -94,6 +97,18 @@ struct RecordingView: View {
                     .font(.subheadline)
                     .foregroundStyle(message.tint)
                     .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if app.canContinueInterruptedRecording {
+                Button {
+                    Task { await app.continueInterruptedRecording() }
+                } label: {
+                    Label("Continue recording", systemImage: "record.circle")
+                        .frame(minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent)
+                .accessibilityHint("Records on in the same meeting.")
+                .accessibilityIdentifier("recording-continue")
             }
 
             if MicrophonePermissionPresentation.action(

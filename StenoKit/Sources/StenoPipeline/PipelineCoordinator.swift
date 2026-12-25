@@ -494,14 +494,22 @@ public actor PipelineCoordinator {
         _ status: Meeting.Status,
         for job: Job
     ) async throws {
-        _ = try withCurrentMeetingGeneration(for: job) { transaction in
-            try library.updateMeetingStatus(
+        let changed = try withCurrentMeetingGeneration(for: job) { transaction in
+            // A recording can be continued while its earlier tracks are still
+            // being processed. The status then belongs to the capture: launch
+            // recovery finds stranded capture files through it.
+            guard try library.loadMeeting(
+                job.meetingID,
+                transaction: transaction
+            ).status != .recording else { return false }
+            _ = try library.updateMeetingStatus(
                 job.meetingID,
                 to: status,
                 transaction: transaction
             )
+            return true
         }
-        await library.publishMeetingChange(job.meetingID)
+        if changed { await library.publishMeetingChange(job.meetingID) }
     }
 
     private func executeTemplateRender(_ job: Job) async throws {
@@ -878,7 +886,8 @@ public actor PipelineCoordinator {
         try await appendRevisionIfNeeded(
             for: job,
             revision,
-            runID: committed.run.id
+            runID: committed.run.id,
+            source: committed.artifact
         )
         try await enqueueDownstreamJob(
             after: job,
@@ -1120,7 +1129,8 @@ public actor PipelineCoordinator {
         try await appendRevisionIfNeeded(
             for: job,
             revision,
-            runID: committed.run.id
+            runID: committed.run.id,
+            source: source
         )
         try await enqueueDownstreamJob(
             after: job,
@@ -1254,7 +1264,8 @@ public actor PipelineCoordinator {
     private func appendRevisionIfNeeded(
         for job: Job,
         _ revision: TranscriptRevision,
-        runID: RunID
+        runID: RunID,
+        source: FinalASRArtifact
     ) async throws {
         try withCurrentMeetingGeneration(for: job) { transaction in
             let revisionURL = library.layout.revision(
@@ -1270,10 +1281,50 @@ public actor PipelineCoordinator {
                 guard existing == revision else {
                     throw PipelineError.invalidRunArtifact(runID)
                 }
+            } else if try wouldHideAddedTracks(
+                source,
+                meetingID: job.meetingID,
+                transaction: transaction
+            ) {
+                try library.archiveRevision(revision, transaction: transaction)
             } else {
                 _ = try library.appendRevision(revision, transaction: transaction)
             }
         }
+    }
+
+    /// True when tracks were added after this final run bound its input and the
+    /// meeting already offers text for them, usually the live text. The shorter
+    /// result would take its place, for good if the run over all tracks fails.
+    ///
+    /// Without such text nothing is lost, and the earlier part gets its final
+    /// transcript as usual.
+    private func wouldHideAddedTracks(
+        _ source: FinalASRArtifact,
+        meetingID: MeetingID,
+        transaction: LibraryMutationTransaction
+    ) throws -> Bool {
+        let assets = try library.listMediaAssets(meetingID: meetingID, transaction: transaction)
+        let coveredIDs = Set(source.tracks.map(\.assetID))
+        let covered = assets.filter { coveredIDs.contains($0.id) }
+        guard assets.contains(where: { $0.duration > 0 && !coveredIDs.contains($0.id) }),
+              FileManager.default.fileExists(
+                  atPath: library.layout.currentRevision(meetingID).path
+              ) else { return false }
+        // Added recordings start where the earlier ones end.
+        let coveredEnd = AppendedTimeline.timelineEnd(of: covered)
+        let pointer = try library.loadCurrentRevisionPointer(
+            meetingID: meetingID,
+            transaction: transaction
+        )
+        return try [pointer.currentRevisionID, pointer.pendingCandidate]
+            .compactMap(\.self)
+            .contains { id in
+                try library.loadRevision(id, meetingID: meetingID, transaction: transaction)
+                    .turns.contains { turn in
+                        turn.segments.contains { $0.start >= coveredEnd }
+                    }
+            }
     }
 
     private func enqueueDownstreamJob(
@@ -1325,7 +1376,7 @@ public actor PipelineCoordinator {
                 throw PipelineError.importedGenerationChanged(job.meetingID)
             }
             let jobs = try jobStore.list(transaction: transaction)
-            let targetStatus = job.kind == .templateRender ? nil
+            let targetStatus = job.kind == .templateRender || meeting.status == .recording ? nil
                 : PipelineCompletionPolicy.meetingStatus(
                     after: job,
                     jobs: jobs,

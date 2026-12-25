@@ -10834,6 +10834,86 @@
           }
         }
       }
+    },
+    "Continue recording": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aufnahme fortsetzen"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "繼續錄音"
+          }
+        }
+      }
+    },
+    "Records on in the same meeting.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nimmt im selben Meeting weiter auf."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在同一場會議中繼續錄音。"
+          }
+        }
+      }
+    },
+    "The recording was interrupted.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Aufnahme wurde unterbrochen."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "錄音已中斷。"
+          }
+        }
+      }
+    },
+    "Recording stopped": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aufnahme beendet"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "錄音已停止"
+          }
+        }
+      }
+    },
+    "Steno is no longer recording. Open the app to see why.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Steno nimmt nicht mehr auf. Öffne die App, um den Grund zu sehen."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Steno 已停止錄音。請開啟 App 查看原因。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
