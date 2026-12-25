@@ -138,14 +138,17 @@ struct CaptureRecoveryTests {
         #expect(jobs.contains { $0.id != earlier.id && $0.status == .queued })
     }
 
-    @Test("a failed start keeps the marker only when a track had begun to write", arguments: [false, true])
-    func failedStartWithdrawsMarker(hasCaptureFile: Bool) async throws {
+    /// Seconds in the file a failed start left behind, nil for no file.
+    @Test("a failed start keeps the marker only when audio was written", arguments: [nil, 0, 0.25] as [Double?])
+    func failedStartWithdrawsMarker(secondsWritten: Double?) async throws {
         let (library, _, root) = try makeLibrary()
         defer { try? FileManager.default.removeItem(at: root) }
         let meeting = try await library.createMeeting(title: "Synthetic continuation", status: .ready)
         try CaptureRecovery.requireFinalization(layout: library.layout, meetingID: meeting.id)
-        if hasCaptureFile {
-            _ = try writeCaptureFile(library, meetingID: meeting.id, track: .system)
+        if let secondsWritten {
+            _ = try writeCaptureFile(
+                library, meetingID: meeting.id, track: .system, seconds: secondsWritten
+            )
         }
 
         try CaptureRecovery.withdrawFinalization(layout: library.layout, meetingID: meeting.id)
@@ -154,7 +157,7 @@ struct CaptureRecoveryTests {
         #expect(try CaptureRecovery.requireFinalization(
             layout: library.layout,
             meetingID: meeting.id
-        ) == !hasCaptureFile)
+        ) == ((secondsWritten ?? 0) == 0))
     }
 
     @Test("stop recovery can adopt before the caller schedules transcription")

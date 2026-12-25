@@ -96,14 +96,20 @@ public enum CaptureRecovery {
     }
 
     /// Call when a continued recording could not start. The marker stays when
-    /// a track had already begun to write, so the next launch adopts its file.
+    /// a file with audio is waiting, so the next launch adopts it.
     public static func withdrawFinalization(layout: LibraryLayout, meetingID: MeetingID) throws {
         let directory = layout.captureDirectory(meetingID)
         guard FileManager.default.fileExists(atPath: directory.path) else { return }
-        let hasCaptureFile = try FileManager.default
-            .contentsOfDirectory(atPath: directory.path)
-            .contains { trackFromCaptureFileName($0) != nil }
-        if !hasCaptureFile {
+        let hasAudio = try FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ).contains { file in
+            guard trackFromCaptureFileName(file.lastPathComponent) != nil,
+                  let audio = try? AVAudioFile(forReading: file) else { return false }
+            return audio.length > 0
+        }
+        if !hasAudio {
             try completeFinalization(layout: layout, meetingID: meetingID)
         }
     }

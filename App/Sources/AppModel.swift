@@ -2421,6 +2421,7 @@ final class AppModel {
                 ).uid
             }
             let appendedTimelineOffset: TimeInterval
+            var hasEarlierTracks = false
             let meeting: Meeting
             switch target {
             case let .newMeeting(titleOverride):
@@ -2458,11 +2459,11 @@ final class AppModel {
                 // Die angehangene Aufnahme beginnt nach dem laengsten
                 // bestehenden Ende; Live-Zeilen und Final-ASR landen auf
                 // dieser absoluten Meeting-Zeit.
-                appendedTimelineOffset = AppendedTimeline.timelineEnd(
-                    of: try await runtime.library.listMediaAssets(
-                        meetingID: meetingID
-                    )
+                let earlierTracks = try await runtime.library.listMediaAssets(
+                    meetingID: meetingID
                 )
+                appendedTimelineOffset = AppendedTimeline.timelineEnd(of: earlierTracks)
+                hasEarlierTracks = !earlierTracks.isEmpty
                 meeting = try await runtime.library.updateMeetingStatus(
                     meetingID,
                     to: .recording
@@ -2485,7 +2486,7 @@ final class AppModel {
                 systemAudioSource: SystemAudioRecorder(),
                 diagnostics: recordingDiagnostics
             )
-            if appendedTimelineOffset > 0 {
+            if hasEarlierTracks {
                 // After a crash the pipeline may take the meeting on again
                 // for its earlier tracks before launch recovery looks at it.
                 // The marker makes recovery adopt the new files anyway. It only
