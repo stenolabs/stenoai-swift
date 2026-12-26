@@ -612,6 +612,7 @@ final class AppModel {
         } catch {
             reportStartupWarning(.missingModelRequeue(error.localizedDescription))
         }
+        await retryMinutesLimitedInBackground()
         await diarizationModels.refresh(for: language.locale)
         await transcriptionModelInstaller.refresh(for: language.locale)
         if let message = Self.pipelineStartupWarningMessage(

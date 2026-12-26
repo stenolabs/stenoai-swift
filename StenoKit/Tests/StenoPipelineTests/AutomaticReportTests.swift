@@ -148,11 +148,18 @@ struct AutomaticReportTests {
         try await withTemporaryDirectory { root in
             let fixture = try await makePipelineFixture(at: root)
             let live = TranscriptRevision(
-                meetingID: fixture.meeting.id, origin: .liveProvisional, turns: []
+                meetingID: fixture.meeting.id,
+                origin: .liveProvisional,
+                turns: [TranscriptTurn(
+                    speaker: .channel("microphone"),
+                    start: 0,
+                    end: 1,
+                    segments: [TranscriptSegment(text: "Live", start: 0, end: 1, words: [])]
+                )]
             )
             _ = try await fixture.library.appendRevision(live)
             _ = try await fixture.library.appendRevision(TranscriptRevision(
-                meetingID: fixture.meeting.id, origin: .userEdit(live.id), turns: []
+                meetingID: fixture.meeting.id, origin: .userEdit(live.id), turns: live.turns
             ))
             let coordinator = makeCoordinator(fixture, hooks: automatic)
             await coordinator.start()
@@ -178,6 +185,34 @@ struct AutomaticReportTests {
             let statuses = try await reportJobs(fixture).map(\.status)
             #expect(statuses.filter { $0 == .finished }.count == 1)
             #expect(statuses.filter { $0 == .cancelled }.count == 1)
+        }
+    }
+
+    @Test("a later final run also replaces a report refused in the background")
+    func laterRunReplacesRefusedReport() async throws {
+        try await withTemporaryDirectory { root in
+            let fixture = try await makePipelineFixture(at: root)
+            let limited = makeCoordinator(
+                fixture,
+                hooks: automatic,
+                model: ReportModel(error: .limitedInBackground)
+            )
+            await limited.start()
+            try await limited.waitUntilIdle()
+            await limited.stop()
+
+            try await fixture.jobStore.enqueue(
+                Job(kind: .finalASR, meetingID: fixture.meeting.id)
+            )
+            let resumed = makeCoordinator(fixture, hooks: automatic)
+            await resumed.start()
+            try await resumed.waitUntilIdle()
+            await resumed.stop()
+
+            #expect(try await LimitedReportRetrier.requeue(jobStore: fixture.jobStore).isEmpty)
+            #expect(
+                try await reportJobs(fixture).filter { $0.status == .finished }.count == 1
+            )
         }
     }
 

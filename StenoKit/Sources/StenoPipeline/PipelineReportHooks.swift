@@ -66,12 +66,14 @@ enum AutomaticReport {
               ) == StablePipelineIdentifiers.runID(for: finalRun)
         else { return }
 
-        // An earlier run's report that has not started would now describe the
-        // same transcript as this one.
+        // An earlier run's report that still waits, or waits for another
+        // attempt, would now describe the same transcript as this one.
         let earlierIDs = Set(jobs.filter {
             $0.kind == .finalASR && $0.meetingID == finalRun.meetingID
         }.map { reportID(for: $0) })
-        for job in jobs where job.status == .queued && earlierIDs.contains(job.id) {
+        for job in jobs where earlierIDs.contains(job.id)
+            && (job.status == .queued
+                || job.failureReason == .textModelLimitedInBackground) {
             _ = try jobStore.transition(job.id, to: .cancelled, transaction: transaction)
         }
         _ = try jobStore.ensureEnqueued(

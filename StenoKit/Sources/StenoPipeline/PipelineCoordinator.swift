@@ -330,7 +330,11 @@ public actor PipelineCoordinator {
                 activeTask?.cancel()
                 while true {
                     if let runtimeFailure { throw runtimeFailure }
-                    guard try await jobStore.load(jobID).status == .running else {
+                    let status = try await jobStore.load(jobID).status
+                    guard status == .running else {
+                        cancellationRequests.remove(jobID)
+                        // stop() won and kept the job for the next start.
+                        if status == .queued { break }
                         return
                     }
                     guard activeJobID == jobID else {
@@ -691,6 +695,7 @@ public actor PipelineCoordinator {
     }
 
     private func executeFinalASR(_ job: Job) async throws {
+        lastFinalASREngineRunFailed = false
         try await setMeetingStatus(.processing, for: job)
         let effectiveLocale = Self.finalASRLocale(for: job, fallback: locale)
         let providerID = job.transcriptionProviderID ?? .apple
@@ -1453,7 +1458,7 @@ public actor PipelineCoordinator {
             await returnToQueue(job)
             return
         }
-        if error is CancellationError {
+        if error is CancellationError || cancellationRequests.contains(job.id) {
             if cancellationRequests.remove(job.id) != nil {
                 do {
                     try cancellationPersistenceAction(

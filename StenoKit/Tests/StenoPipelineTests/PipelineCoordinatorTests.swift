@@ -1561,6 +1561,11 @@ struct PipelineCoordinatorTests {
                 meetingID: fixture.meeting.id
             ).isEmpty)
 
+            await coordinator.start()
+            try await eventually { await provider.callCount() == 2 }
+            await coordinator.stop()
+            #expect(try await fixture.jobStore.load(fixture.job.id).status == .queued)
+
             let resumed = PipelineCoordinator(
                 library: fixture.library,
                 jobStore: fixture.jobStore,
