@@ -11308,6 +11308,23 @@
         }
       }
     },
+    "The live text could not be saved. The recording is kept and will still be transcribed.": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Live-Text konnte nicht gespeichert werden. Die Aufnahme bleibt erhalten und wird noch transkribiert."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法儲存即時文字。錄音已保留，仍會進行轉錄。"
+          }
+        }
+      }
+    },
     "The recording could not be stopped cleanly.": {
       "extractionState": "manual",
       "localizations": {

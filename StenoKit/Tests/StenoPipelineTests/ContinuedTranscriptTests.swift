@@ -68,13 +68,66 @@ struct ContinuedTranscriptTests {
         }
     }
 
-    @Test("a final run that already covers the added part is not extended")
-    func finalRunCameFirst() async throws {
+    @Test("an attempt cut off while writing is finished by the next one")
+    func interruptedWrite() async throws {
         try await withMeeting { library, meetingID in
-            let complete = TranscriptMapper.revision(
-                from: [output("First", at: 0), output("Second", at: 10)],
+            let live = revision("First", for: meetingID)
+            _ = try? await library.appendRevision(live, interruptAfterRevisionWrite: true)
+            #expect(!FileManager.default.fileExists(
+                atPath: library.layout.currentRevision(meetingID).path
+            ))
+
+            try await ContinuedTranscript.store(live, in: library)
+
+            #expect(try await library.loadCurrentRevision(meetingID: meetingID).id == live.id)
+        }
+    }
+
+    /// An earlier queued run may finish before the live text is stored. Its text
+    /// may start a little before the live text does.
+    @Test("only a final run over all tracks makes the live text needless", arguments: [false, true])
+    func finalRunCameFirst(coversAllTracks: Bool) async throws {
+        try await withMeeting { library, meetingID in
+            var assets: [MediaAsset] = []
+            for part in ["first", "second"] {
+                let source = library.layout.meetingDirectory(meetingID)
+                    .appendingPathComponent("\(part).caf")
+                try Data(part.utf8).write(to: source)
+                assets.append(try await library.registerMediaAsset(
+                    for: meetingID,
+                    sourceURL: source,
+                    kind: .micTrack,
+                    sampleRate: 48_000,
+                    duration: 10
+                ))
+            }
+            var outputs = [output("First", at: 0)]
+            if coversAllTracks { outputs.append(output("Second", at: 9.5)) }
+            let run = ProcessingRun(
                 meetingID: meetingID,
-                origin: .finalRun(RunID())
+                kind: .finalASR,
+                engine: EngineDescriptor(name: "Test", version: "1"),
+                status: .finished
+            )
+            let complete = TranscriptMapper.revision(
+                from: outputs, meetingID: meetingID, origin: .finalRun(run.id)
+            )
+            let artifact = FinalASRArtifact(
+                jobID: JobID(),
+                revisionID: complete.id,
+                tracks: zip(assets, outputs).map {
+                    FinalASRTrackResult(assetID: $0.id, assetKind: $0.kind, output: $1)
+                }
+            )
+            try FileManager.default.createDirectory(
+                at: library.layout.runDirectory(meetingID, runID: run.id),
+                withIntermediateDirectories: true
+            )
+            try JSONEncoder().encode(run).write(
+                to: library.layout.runMetadata(meetingID, runID: run.id)
+            )
+            try JSONEncoder().encode(artifact).write(
+                to: library.layout.runTranscript(meetingID, runID: run.id)
             )
             _ = try await library.appendRevision(complete)
 
@@ -82,7 +135,9 @@ struct ContinuedTranscriptTests {
                 revision("Second", for: meetingID, at: 10), in: library
             )
 
-            #expect(try await library.loadCurrentRevision(meetingID: meetingID).id == complete.id)
+            let current = try await library.loadCurrentRevision(meetingID: meetingID)
+            #expect((current.id == complete.id) == coversAllTracks)
+            #expect(try await texts(library, meetingID) == ["First", "Second"])
         }
     }
 

@@ -22,6 +22,9 @@ public enum ContinuedTranscript {
         try LibraryMutationCoordination.withExclusiveTransaction(
             layout: library.layout
         ) { transaction in
+            // An earlier attempt may have written the revision without showing
+            // it. Finish that first, or the check below would call it done.
+            try library.recoverRevisionAppend(meetingID: meetingID, transaction: transaction)
             guard !FileManager.default.fileExists(
                 atPath: library.layout.revision(meetingID, revisionID: live.id).path
             ) else { return }
@@ -36,7 +39,7 @@ public enum ContinuedTranscript {
             guard let current = try? library.loadCurrentRevision(
                 meetingID: meetingID,
                 transaction: transaction
-            ), !alreadyCovers(live, current) else { return }
+            ), !coversAllTracks(current, in: library, transaction: transaction) else { return }
 
             let origin: TranscriptOrigin = if case .userEdit = current.origin {
                 .userEdit(current.id)
@@ -57,15 +60,27 @@ public enum ContinuedTranscript {
     }
 
     /// A final run queued earlier may start once the added tracks are stored
-    /// and finish before the live text arrives.
-    private static func alreadyCovers(
-        _ live: TranscriptRevision,
-        _ current: TranscriptRevision
+    /// and finish before the live text arrives. Goes by the tracks the run has
+    /// read, since its text need not start where the live text does.
+    private static func coversAllTracks(
+        _ current: TranscriptRevision,
+        in library: Library,
+        transaction: LibraryMutationTransaction
     ) -> Bool {
-        guard case .finalRun = current.origin,
-              let start = live.turns.map(\.start).min() else { return false }
-        return current.turns.contains { turn in
-            turn.segments.contains { $0.start >= start }
-        }
+        let meetingID = current.meetingID
+        guard let runID = try? MeetingDiarizationRequest.finalASRRunID(
+            of: current,
+            library: library,
+            transaction: transaction
+        ),
+            let data = try? Data(contentsOf: library.layout.runTranscript(meetingID, runID: runID)),
+            let artifact = try? JSONDecoder().decode(FinalASRArtifact.self, from: data),
+            let assets = try? library.listMediaAssets(
+                meetingID: meetingID,
+                transaction: transaction
+            )
+        else { return false }
+        let covered = Set(artifact.tracks.map(\.assetID))
+        return !assets.isEmpty && assets.allSatisfy { $0.duration <= 0 || covered.contains($0.id) }
     }
 }

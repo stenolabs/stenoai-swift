@@ -2772,7 +2772,10 @@ final class AppModel {
                 } catch {
                     // The audio is safe and the final run brings the text, so
                     // this must not count as a recording that failed to stop.
-                    report(verbatim: error.localizedDescription)
+                    report(verbatim: Self.message(
+                        "The live text could not be saved. The recording is kept and will still be transcribed.",
+                        error
+                    ))
                 }
             }
 

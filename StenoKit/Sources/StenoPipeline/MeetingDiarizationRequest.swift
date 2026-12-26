@@ -181,6 +181,21 @@ public enum MeetingDiarizationRequest {
         }
     }
 
+    /// The final run a transcript goes back to, also through corrections and
+    /// speaker separation. Nil for text that did not come from such a run.
+    static func finalASRRunID(
+        of revision: TranscriptRevision,
+        library: Library,
+        transaction: LibraryMutationTransaction
+    ) throws -> RunID? {
+        try transcriptSource(
+            for: revision,
+            library: library,
+            meetingID: revision.meetingID,
+            transaction: transaction
+        )?.finalASRRunID
+    }
+
     private static func transcriptSource(
         for initialRevision: TranscriptRevision,
         library: Library,
