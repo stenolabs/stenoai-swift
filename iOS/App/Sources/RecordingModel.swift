@@ -64,6 +64,8 @@ final class RecordingModel {
     private(set) var state: State = .idle
     /// Laeuft ein Stop, teilen sich alle weiteren Aufrufer diesen Task.
     private var stopTask: Task<MeetingID?, Never>?
+    /// A stop was requested and waits for the start to finish.
+    private var isStopPending = false
     /// Fehler beim Schliessen der Spur, von `tearDown` gesetzt.
     private var stopFailure: String?
     private(set) var level: AudioLevel = .silence
@@ -206,7 +208,9 @@ final class RecordingModel {
 
     /// Also while the recording is still starting. Only the system's
     /// microphone prompt has to be answered first.
-    var canStop: Bool { isActive && stopTask == nil && !isAskingForMicrophone }
+    var canStop: Bool {
+        isActive && stopTask == nil && !isStopPending && !isAskingForMicrophone
+    }
 
     private var isCapturing: Bool { state == .recording && stopTask == nil }
 
@@ -532,7 +536,9 @@ final class RecordingModel {
         // Otherwise there is nothing to stop yet, and the start goes on to
         // open the microphone after the user asked for the opposite.
         if state == .preparing, let startTask {
+            isStopPending = true
             await startTask.value
+            isStopPending = false
         }
         // Ein gemeinsamer Task statt eines Zustands: der Hauptaktor gibt an
         // jedem `await` ab, und es gibt jetzt zwei Aufrufer - den Knopf und

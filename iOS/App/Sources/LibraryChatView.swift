@@ -105,12 +105,8 @@ struct LibraryChatView: View {
             storage = app.runtime.map { IOSChatSessionStore(layout: $0.library.layout) }
             session = LibraryChatSession(title: String(localized: "Chat"))
             savedSession = nil
-            // The question was written for these meetings, not for all.
-            if draft.text.isEmpty {
-                draft.scope = session.scope
-            } else {
-                session.scope = draft.scope
-            }
+            // The meetings were chosen for the next question, written or not.
+            session.scope = draft.scope
             reloadHistory()
         }
         .onChange(of: session.scope) { _, scope in draft.scope = scope }

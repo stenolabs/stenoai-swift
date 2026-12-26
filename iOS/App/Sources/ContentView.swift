@@ -90,6 +90,9 @@ struct ContentView: View {
         .onChange(of: isCompact) { _, isCompact in
             if isCompact { showSelectionInCompactLayout() }
         }
+        .onChange(of: model.recording.isActive) { _, isActive in
+            if !isActive { removeFinishedRecordingFromPaths() }
+        }
         .onChange(of: router.selection) { _, newSelection in
             guard isCompact else { return }
             syncCompactNavigation(to: newSelection)
@@ -335,6 +338,19 @@ struct ContentView: View {
         case .readiness, .languageModels, .transcriptionModels, .demoData:
             break
         }
+    }
+
+    /// Stopping does not always change the selection, for example when the
+    /// meeting is already open. The screen in front stays, it may have to say
+    /// why the recording ended.
+    private func removeFinishedRecordingFromPaths() {
+        func cleaned(_ path: [SidebarItem], in tab: CompactTab) -> [SidebarItem] {
+            if isCompact, router.compactTab == tab, path.last == .recording { return path }
+            return path.filter { $0 != .recording }
+        }
+        homePath = cleaned(homePath, in: .home)
+        libraryPath = cleaned(libraryPath, in: .library)
+        chatPath = cleaned(chatPath, in: .chat)
     }
 
     /// The tabs keep their own paths, which know nothing of what was opened in

@@ -320,6 +320,7 @@ public actor PipelineCoordinator {
         activeJobID = nil
         activePhase = nil
         queueTask = nil
+        cancellationRequests.removeAll()
     }
 
     public func cancel(jobID: JobID) async throws {
@@ -328,6 +329,7 @@ public actor PipelineCoordinator {
                 guard activePhase != .committing else {
                     throw PipelineError.cancellationTooLate(jobID)
                 }
+                let attempt = activeClaim?.job.attemptCount
                 cancellationRequests.insert(jobID)
                 activeTask?.cancel()
                 while true {
@@ -344,6 +346,9 @@ public actor PipelineCoordinator {
                             || current.failureReason == .textModelLimitedInBackground { break }
                         return
                     }
+                    // Stopped and started again meanwhile: that attempt has
+                    // to be cancelled as well.
+                    if let attempt, current.attemptCount != attempt { break }
                     guard wasExecuting else {
                         let failure = PipelineError.persistenceFailure(
                             "Cancellation handling ended while job \(jobID) remained running."
@@ -359,7 +364,14 @@ public actor PipelineCoordinator {
                 // JobStore. Yield once so consumeQueue can publish its active
                 // phase, then make the cancellation decision from fresh state.
                 await Task.yield()
-                if isClaiming || isExecuting(jobID) { continue }
+                if isClaiming {
+                    try await Task.sleep(for: pollInterval)
+                    continue
+                }
+                // stop() may have put the job back, or it failed, meanwhile.
+                let status = try await jobStore.load(jobID).status
+                if status == .queued || status == .failed
+                    || isClaiming || isExecuting(jobID) { continue }
                 return
             }
             do {
