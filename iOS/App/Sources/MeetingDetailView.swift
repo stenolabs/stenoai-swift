@@ -501,6 +501,7 @@ struct MeetingDetailView: View {
                     meetingID: meetingID,
                     review: review,
                     transcriptRevisionID: revision.flatMap { $0.turns.isEmpty ? nil : $0.id },
+                    isProcessing: MeetingJobPresentation.make(jobs) != nil,
                     unrecordedTracks: meeting?.unrecordedTracks ?? [],
                     isCurrentMeeting: { router.selectedMeetingID == meetingID && detailPane == .summary },
                     showLanguageModels: {

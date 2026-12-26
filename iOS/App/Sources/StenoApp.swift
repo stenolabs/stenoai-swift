@@ -21,6 +21,13 @@ struct StenoApp: App {
                 ) { _ in
                     Task { await model.cancelDiarizationModelInstallForBackground() }
                 }
+                .onReceive(
+                    NotificationCenter.default.publisher(
+                        for: UIApplication.didBecomeActiveNotification
+                    )
+                ) { _ in
+                    MinutesReadyNotifier.withdraw()
+                }
         }
         .commands {
             StenoCommands(model: model)

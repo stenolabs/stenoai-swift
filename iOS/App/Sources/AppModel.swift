@@ -2002,7 +2002,11 @@ final class AppModel {
                 modelCacheDirectory: try LibraryLocation.modelCacheURL()
             ),
             textModelProviderResolver: textModelProviderResolver,
-            locale: locale
+            locale: locale,
+            reportHooks: PipelineReportHooks(
+                automaticTemplateID: { AutomaticMinutes.templateID(for: $0) },
+                didFinishReport: { _ in await MinutesReadyNotifier.minutesReady() }
+            )
         )
     }
 

@@ -132,22 +132,6 @@
         }
       }
     },
-    "Format": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Format"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "格式"
-          }
-        }
-      }
-    },
     "Full minutes": {
       "localizations": {
         "de": {
@@ -11747,6 +11731,166 @@
           "stringUnit": {
             "state": "translated",
             "value": "哪些主題最常被提及？"
+          }
+        }
+      }
+    },
+    "Template": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vorlage"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "範本"
+          }
+        }
+      }
+    },
+    "Default template": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Standardvorlage"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "預設範本"
+          }
+        }
+      }
+    },
+    "Create minutes automatically": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Protokolle automatisch erstellen"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動產生會議紀錄"
+          }
+        }
+      }
+    },
+    "Steno creates them after the final transcript, only with Apple Intelligence on this device. Endpoints are never used automatically.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Steno erstellt sie nach dem endgültigen Transkript, nur mit Apple Intelligence auf diesem Gerät. Endpunkte werden nie automatisch verwendet."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Steno 會在最終逐字稿完成後產生，且僅使用此裝置上的 Apple Intelligence。端點絕不會自動使用。"
+          }
+        }
+      }
+    },
+    "Minutes ready": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Protokoll fertig"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "會議紀錄已完成"
+          }
+        }
+      }
+    },
+    "Open Steno to read them.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Öffne Steno, um es zu lesen."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "開啟 Steno 即可閱讀。"
+          }
+        }
+      }
+    },
+    "Product Demo": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Produktdemo"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "產品展示"
+          }
+        }
+      }
+    },
+    "Sales Call": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verkaufsgespräch"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "銷售通話"
+          }
+        }
+      }
+    },
+    "1:1": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1:1"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一對一"
+          }
+        }
+      }
+    },
+    "Standup": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Standup"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "站立會議"
           }
         }
       }

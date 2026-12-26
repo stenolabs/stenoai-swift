@@ -13,6 +13,8 @@ struct MeetingReportsSection: View {
     let meetingID: MeetingID
     let review: MeetingReviewData?
     let transcriptRevisionID: RevisionID?
+    /// Whether the transcript or its speakers are still being worked on.
+    let isProcessing: Bool
     /// Tracks this recording never got. Copied and shared minutes have to carry
     /// that warning; the label on screen does not travel with the text.
     var unrecordedTracks: [MediaAsset.Kind] = []
@@ -30,6 +32,7 @@ struct MeetingReportsSection: View {
     @State private var shareDisclosure = ReportShareDisclosureState()
     @State private var externalConfirmation: ExternalConfirmation?
     @State private var showsGenerationOptions = false
+    @State private var catalog = TemplateCatalogStore().load()
 
     private static let readableWidth: CGFloat = 720
 
@@ -67,6 +70,20 @@ struct MeetingReportsSection: View {
         }
         .task(id: preflightKey) {
             await loadPreflight()
+        }
+        // The end of processing changes what minutes are made from, and may
+        // have started automatic ones.
+        .onChange(of: isProcessing) {
+            if !isProcessing { retryInitialLoad() }
+        }
+        // The default may change in the settings or in another window.
+        .onReceive(
+            NotificationCenter.default
+                .publisher(for: UserDefaults.didChangeNotification)
+                .receive(on: DispatchQueue.main)
+        ) { _ in
+            let stored = TemplateCatalogStore().load()
+            if stored != catalog { catalog = stored }
         }
         .task(id: ReportPollingKey(
             meetingID: meetingID,
@@ -159,7 +176,7 @@ struct MeetingReportsSection: View {
                         .accessibilityIdentifier("meeting-report-retry-load")
                 } else if presentation.shownReport != nil, canRequestGeneration {
                     generationButton(trigger: .retry) {
-                        Text(preferences.format.generationTitle)
+                        Text(format.generationTitle)
                     }
                     .buttonStyle(.borderless)
                     .accessibilityIdentifier("meeting-report-retry-generation")
@@ -172,7 +189,7 @@ struct MeetingReportsSection: View {
                 HStack(spacing: Steno.Space.s) {
                     ProgressView()
                         .accessibilityHidden(true)
-                    Text((pendingFormat ?? preferences.format).progressTitle)
+                    Text((pendingFormat ?? format).progressTitle)
                         .font(.callout)
                         .accessibilityIdentifier("meeting-report-generation-progress")
                     Spacer(minLength: Steno.Space.s)
@@ -200,7 +217,7 @@ struct MeetingReportsSection: View {
 
     private var generationOptions: some View {
         VStack(alignment: .leading, spacing: Steno.Space.s) {
-            formatPicker
+            templatePicker
             if !needsAPIConnection {
                 modelPicker
             }
@@ -317,7 +334,7 @@ struct MeetingReportsSection: View {
             Text(
                 confirmation.notice.text + "\n\n"
                     + String(localized: "Model: \(confirmation.modelID)") + "\n"
-                    + String(localized: "Format") + " · " + String(localized: confirmation.request.format.title)
+                    + String(localized: "Template") + " · " + confirmation.request.format.title
             )
         }
     }
@@ -362,13 +379,33 @@ struct MeetingReportsSection: View {
         MeetingReportFormat(templateID: presentation.pendingTemplateID)
     }
 
-    private var formatPicker: some View {
-        Picker("Format", selection: $preferences.format) {
-            ForEach(MeetingReportFormat.allCases, id: \.self) { format in
-                Text(format.title).tag(format)
+    private var templatePicker: some View {
+        Picker("Template", selection: selectedFormat) {
+            ForEach(ReportTemplateChoice.all(in: catalog), id: \.id) { template in
+                Text(verbatim: ReportTemplatePresentation.name(template))
+                    .tag(MeetingReportFormat(templateID: template.id))
             }
         }
         .accessibilityIdentifier("meeting-report-format")
+    }
+
+    /// The user's pick while it still exists, otherwise the default.
+    private var format: MeetingReportFormat {
+        if let picked = preferences.format,
+           ReportTemplateChoice.all(in: catalog).contains(where: { $0.id == picked.templateID }) {
+            return picked
+        }
+        return MeetingReportFormat(
+            templateID: ReportTemplateChoice.defaultID(
+                in: catalog,
+                pinned: app.meetings.first { $0.id == meetingID }?
+                    .metadata?.pinnedTemplateID
+            )
+        )
+    }
+
+    private var selectedFormat: Binding<MeetingReportFormat> {
+        Binding(get: { format }, set: { preferences.format = $0 })
     }
 
     private var selectedEndpointID: Binding<UUID?> {
@@ -501,13 +538,13 @@ struct MeetingReportsSection: View {
     private var viewState: MeetingReportsViewState {
         MeetingReportsViewState(
             hasReport: presentation.reports.contains {
-                $0.result.template.id == preferences.format.templateID
+                $0.result.template.id == format.templateID
             },
             hasTranscript: hasTranscript,
             hasUnconfirmedSpeakers: hasUnconfirmedSpeakers,
             usesExternalEndpoint: endpointDisplay.usesExternalEndpoint,
             appleAvailability: appleAvailability,
-            format: preferences.format
+            format: format
         )
     }
 
@@ -592,8 +629,8 @@ struct MeetingReportsSection: View {
             date: .abbreviated,
             time: .shortened
         )
-        let storedFormat = MeetingReportFormat.storedTitle(report.result.template)
-        return "\(storedFormat) · \(date) · \(MeetingReportsPresentation.engineLabel(report.result.engine))"
+        let template = ReportTemplatePresentation.name(report.result.template)
+        return "\(template) · \(date) · \(MeetingReportsPresentation.engineLabel(report.result.engine))"
     }
 
     private func versionLabel(_ report: StoredTemplateResult) -> String {
@@ -611,7 +648,7 @@ struct MeetingReportsSection: View {
             source: key,
             preflight: preflight,
             endpoint: currentEndpointSnapshot,
-            format: preferences.format
+            format: format
         )
         guard let endpoint = request.endpoint else {
             generate(request)
@@ -675,7 +712,7 @@ struct MeetingReportsSection: View {
                 source: preflightKey,
                 preflight: currentPreflight,
                 endpoint: currentEndpointSnapshot,
-                format: preferences.format
+                format: format
             )
     }
 

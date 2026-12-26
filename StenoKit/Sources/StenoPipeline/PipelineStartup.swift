@@ -58,7 +58,8 @@ public func startPipeline(
         return FoundationModelsProvider()
     },
     locale: Locale,
-    activeMeetingIDs: Set<MeetingID> = []
+    activeMeetingIDs: Set<MeetingID> = [],
+    reportHooks: PipelineReportHooks = .disabled
 ) async throws -> PipelineRuntime {
     let library = try Library.open(at: libraryURL)
     let jobStore = try JobStore(layout: library.layout)
@@ -88,7 +89,8 @@ public func startPipeline(
             ?? FluidSortformerProvider(modelCacheDirectory: modelCacheDirectory),
         identityEngine: identityEngine,
         textModelProviderResolver: textModelProviderResolver,
-        locale: locale
+        locale: locale,
+        reportHooks: reportHooks
     )
     await coordinator.start()
     return PipelineRuntime(

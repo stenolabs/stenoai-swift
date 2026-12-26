@@ -104,6 +104,7 @@ public actor PipelineCoordinator {
     private let importedStateAction: ImportedPipelineStateAction
     private let mediaCleanupAction: PipelineMediaCleanupAction
     private let cancellationPersistenceAction: PipelineCancellationPersistenceAction
+    private let reportHooks: PipelineReportHooks
     private let taskExecutorPreference: (any TaskExecutor)?
 
     private var queueTask: Task<Void, Never>?
@@ -141,7 +142,8 @@ public actor PipelineCoordinator {
             return FoundationModelsProvider()
         },
         locale: Locale,
-        pollInterval: Duration = .milliseconds(25)
+        pollInterval: Duration = .milliseconds(25),
+        reportHooks: PipelineReportHooks = .disabled
     ) {
         self.library = library
         self.jobStore = jobStore
@@ -153,6 +155,7 @@ public actor PipelineCoordinator {
         runStore = RunArtifactStore(layout: library.layout)
         templateResultStore = TemplateResultStore(layout: library.layout)
         self.pollInterval = pollInterval
+        self.reportHooks = reportHooks
         importedStateAction = { _ in }
         mediaCleanupAction = { _ in }
         cancellationPersistenceAction = { _ in }
@@ -224,6 +227,7 @@ public actor PipelineCoordinator {
         runStore = RunArtifactStore(layout: library.layout)
         templateResultStore = TemplateResultStore(layout: library.layout)
         self.pollInterval = pollInterval
+        reportHooks = .disabled
         importedStateAction = importedStateCheckpoint
         mediaCleanupAction = mediaCleanupCheckpoint
         cancellationPersistenceAction = cancellationPersistenceCheckpoint
@@ -1390,6 +1394,7 @@ public actor PipelineCoordinator {
                     transaction: transaction
                 )
             }
+            enqueueAutomaticReport(after: job, transaction: transaction)
             _ = try jobStore.transition(
                 job.id,
                 to: .finished,
@@ -1403,6 +1408,24 @@ public actor PipelineCoordinator {
         if meetingChanged {
             await library.publishMeetingChange(job.meetingID)
         }
+        if job.kind == .templateRender {
+            await reportHooks.didFinishReport(job)
+        }
+    }
+
+    /// Automatic minutes are an extra. Failing to add them must not turn a
+    /// finished transcript into a failed one.
+    private func enqueueAutomaticReport(
+        after job: Job,
+        transaction: LibraryMutationTransaction
+    ) {
+        try? AutomaticReport.enqueueIfDue(
+            after: job,
+            library: library,
+            jobStore: jobStore,
+            templateFor: reportHooks.automaticTemplateID,
+            transaction: transaction
+        )
     }
 
     private func settleMeetingStatus(
@@ -1566,6 +1589,11 @@ public actor PipelineCoordinator {
             }
         }
         do {
+            // Before the transition, so that whoever sees the last step end
+            // also sees the report it leads to.
+            try? withCurrentMeetingGeneration(for: job) { transaction in
+                enqueueAutomaticReport(after: job, transaction: transaction)
+            }
             _ = try await jobStore.transition(
                 job.id,
                 to: .failed,

@@ -3,62 +3,41 @@ import StenoDomain
 import StenoIntelligence
 import StenoPipeline
 
-enum MeetingReportFormat: CaseIterable, Hashable {
-    case shortSummary
-    case fullMinutes
+/// What a report is made with: any template, or the short summary.
+struct MeetingReportFormat: Hashable {
+    static let shortSummary = Self(templateID: Template.basicSummary.id)
+    static let fullMinutes = Self(templateID: Template.meetingMinutes.id)
 
-    var templateID: String {
-        switch self {
-        case .shortSummary: Template.basicSummary.id
-        case .fullMinutes: Template.meetingMinutes.id
-        }
+    let templateID: String
+
+    init(templateID: String) {
+        self.templateID = templateID
     }
 
     init?(templateID: String?) {
-        guard let format = Self.allCases.first(where: { $0.templateID == templateID }) else {
-            return nil
-        }
-        self = format
+        guard let templateID else { return nil }
+        self.init(templateID: templateID)
     }
 
-    var title: LocalizedStringResource {
-        switch self {
-        case .shortSummary: "Short summary"
-        case .fullMinutes: "Full minutes"
-        }
+    /// The template's name, or its identifier once it no longer exists.
+    var title: String {
+        TemplateRenderRequest.template(for: templateID)
+            .map { ReportTemplatePresentation.name($0) } ?? templateID
     }
 
     var generationTitle: LocalizedStringResource {
-        switch self {
-        case .shortSummary: "Generate summary"
-        case .fullMinutes: "Generate minutes"
-        }
+        self == .shortSummary ? "Generate summary" : "Generate minutes"
     }
 
     var progressTitle: LocalizedStringResource {
-        switch self {
-        case .shortSummary: "Generating summary…"
-        case .fullMinutes: "Generating minutes…"
-        }
-    }
-
-    static func storedTitle(
-        _ template: Template,
-        locale: Locale = .autoupdatingCurrent
-    ) -> String {
-        let format = Self(templateID: template.id)
-        guard template == Template.basicSummary || template == Template.meetingMinutes,
-              var title = format?.title else {
-            return template.name
-        }
-        title.locale = locale
-        return String(localized: title)
+        self == .shortSummary ? "Generating summary…" : "Generating minutes…"
     }
 }
 
 struct MeetingReportPreferences {
     private(set) var meetingID: MeetingID?
-    var format: MeetingReportFormat = .shortSummary
+    /// Nil until the user picks one. The default applies until then.
+    var format: MeetingReportFormat?
     var endpoint: TextModelEndpointSnapshot?
     var selectedRunID: RunID?
 
@@ -68,7 +47,7 @@ struct MeetingReportPreferences {
     ) {
         guard self.meetingID != meetingID else { return }
         self.meetingID = meetingID
-        format = .shortSummary
+        format = nil
         endpoint = defaultEndpoint
         selectedRunID = nil
     }
@@ -209,7 +188,10 @@ struct MeetingReportsPresentation: Equatable {
             selectionWasManual = false
         }
 
+        let hadPendingJob = pendingJobID != nil
         adoptActiveJobIfAvailable(in: jobs)
+        // What is being made now replaces the failure before it.
+        if !hadPendingJob, pendingJobID != nil { errorMessage = nil }
 
         if isInitialSnapshot,
            pendingJobID == nil,
@@ -319,7 +301,7 @@ struct MeetingReportsPresentation: Equatable {
         formatter.timeZone = timeZone
         formatter.dateStyle = .medium
         formatter.timeStyle = .medium
-        return "\(MeetingReportFormat.storedTitle(report.result.template, locale: locale)) · "
+        return "\(ReportTemplatePresentation.name(report.result.template, locale: locale)) · "
             + "\(formatter.string(from: report.result.createdAt)) · "
             + engineLabel(report.result.engine, locale: locale)
     }

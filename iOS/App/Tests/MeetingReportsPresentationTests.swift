@@ -742,7 +742,7 @@ struct MeetingReportsPresentationTests {
 
         preferences.selectMeeting(MeetingID(), defaultEndpoint: nil)
         #expect(preferences.selectedRunID == nil)
-        #expect(preferences.format == .shortSummary)
+        #expect(preferences.format == nil)
         #expect(preferences.endpoint == nil)
     }
 

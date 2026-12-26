@@ -75,6 +75,7 @@ struct TextModelSettingsView: View {
                     Text(TextModelEndpointPresentation.deletionFailureTitle)
                 }
             }
+            MinutesSettingsSection()
             Section {
                 Text(
                     "Configured endpoints are only contacted when you test a connection or explicitly generate minutes with one."
