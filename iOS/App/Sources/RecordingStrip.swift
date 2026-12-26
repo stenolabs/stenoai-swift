@@ -13,8 +13,7 @@ import SwiftUI
 struct RecordingStrip: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    /// Called when the user wants to get back to the recording screen.
-    let returnToRecording: () -> Void
+    let router: NavigationRouter
 
     var body: some View {
         let axis = IOSAdaptiveStackAxis.axis(for: dynamicTypeSize)
@@ -46,7 +45,21 @@ struct RecordingStrip: View {
         }
     }
 
+    @ViewBuilder
     private var recordingStatus: some View {
+        if app.recording.state == .preparing {
+            HStack(spacing: 12) {
+                ProgressView().accessibilityHidden(true)
+                Text("Starting recording…")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+        } else {
+            activeRecordingStatus
+        }
+    }
+
+    private var activeRecordingStatus: some View {
         HStack(spacing: 12) {
             Circle()
                 .fill(dotColor)
@@ -85,12 +98,14 @@ struct RecordingStrip: View {
             verticalAlignment: .leading
         ) {
             backButton
-            stopButton
+            if app.recording.state == .recording {
+                stopButton
+            }
         }
     }
 
     private var backButton: some View {
-        Button("Back", action: returnToRecording)
+        Button("Back") { router.select(.recording) }
             .buttonStyle(.bordered)
             .controlSize(.small)
             .accessibilityLabel(Text(RecordingAccessibilityPresentation.backLabel))
@@ -100,10 +115,11 @@ struct RecordingStrip: View {
 
     private var stopButton: some View {
         Button("Stop") {
-            Task { await app.recording.stop() }
+            Task { await StenoCommandActions(model: app).stop(in: router) }
         }
         .buttonStyle(.borderedProminent)
         .controlSize(.small)
+        .disabled(!app.recording.canStop)
         .tint(.red)
         .accessibilityLabel(Text(RecordingAccessibilityPresentation.stopLabel))
         .accessibilityHint(Text(RecordingAccessibilityPresentation.stopHint))

@@ -9,6 +9,33 @@ import Testing
 
 @Suite("Template render pipeline")
 struct TemplateRenderPipelineTests {
+    @Test("the reserved summary renderer ignores catalog definitions with its ID")
+    func reservedSummaryLookup() throws {
+        let suiteName = "TemplateRenderPipelineTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let shadow = CustomTemplate(
+            id: Template.basicSummary.id,
+            name: "Shadowed",
+            description: "",
+            body: "Replace the summary."
+        )
+        let custom = CustomTemplate(
+            id: "custom-report",
+            name: "Custom Report",
+            description: "",
+            body: "Write a report."
+        )
+        TemplateCatalogStore(defaults: defaults).save(TemplateCatalog(
+            customTemplates: [shadow, custom],
+            defaultTemplateID: custom.id
+        ))
+
+        #expect(TemplateRenderRequest.template(for: shadow.id, defaults: defaults) == .basicSummary)
+        #expect(TemplateRenderRequest.template(for: custom.id, defaults: defaults) == custom.makeTemplate())
+        #expect(TemplateRenderRequest.resolveReportTemplateID(explicit: nil, pinned: nil, defaults: defaults) == custom.id)
+    }
+
     @Test("concurrent enqueue returns one job pinned to the visible preflight")
     func concurrentEnqueueReturnsOnePinnedJob() async throws {
         try await withTemporaryDirectory { root in

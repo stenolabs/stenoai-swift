@@ -11,49 +11,53 @@ struct MeetingReportsSection: View {
 
     let meetingID: MeetingID
     let review: MeetingReviewData?
-    let hasTranscript: Bool
+    let transcriptRevisionID: RevisionID?
     /// Tracks this recording never got. Copied and shared minutes have to carry
     /// that warning; the label on screen does not travel with the text.
     var unrecordedTracks: [MediaAsset.Kind] = []
+    let isCurrentMeeting: () -> Bool
+    let showLanguageModels: () -> Void
+    @Binding var preferences: MeetingReportPreferences
 
     @State private var presentation = MeetingReportsPresentation()
     @State private var preflight: TemplateRenderPreflight?
+    @State private var loadedPreflightKey: MeetingReportGenerationRequest.Source?
+    @State private var preflightLoadGeneration: UInt64 = 0
     @State private var preflightError: String?
     @State private var informationMessage: String?
-    @State private var selectedEndpointSnapshot: TextModelEndpointSnapshot?
     @State private var identity = ViewIdentityGeneration<MeetingID>()
     @State private var shareDisclosure = ReportShareDisclosureState()
+    @State private var externalConfirmation: ExternalConfirmation?
 
     private static let readableWidth: CGFloat = 720
 
+    private struct ExternalConfirmation {
+        let request: MeetingReportGenerationRequest
+        let modelID: String
+        let notice: LocalizedExternalModelNotice
+    }
+
     var body: some View {
-        Section("Minutes") {
+        Section("Summary") {
             if hasCurrentIdentity {
                 reportRows
             } else {
-                ProgressView("Loading minutes…")
+                ProgressView("Loading summary…")
             }
         }
         .task(id: meetingID) {
             let token = identity.begin(meetingID)
-            presentation = MeetingReportsPresentation()
+            presentation = MeetingReportsPresentation(selectedRunID: preferences.selectedRunID)
             preflight = nil
+            loadedPreflightKey = nil
             preflightError = nil
             informationMessage = nil
+            externalConfirmation = nil
             shareDisclosure.discardRequests(notMatching: meetingID)
-            selectedEndpointSnapshot = textModels.selectedEndpoint?.snapshot
-            await loadPreflight(token)
             await refresh(token)
         }
-        // Die Wahl bleibt, ihr Inhalt wird nachgezogen. Ohne das behaelt eine
-        // offene Ansicht die Kopie vom Oeffnen: der Bericht ginge mit der
-        // alten `configurationRevision` in die Warteschlange und wuerde
-        // abgewiesen, und der Hinweis darueber naennte ein Ziel von gestern.
-        .onChange(of: textModels.endpoints) {
-            selectedEndpointSnapshot = ReportTextModelDisplay.refreshedSelection(
-                selectedEndpointSnapshot,
-                in: textModels.endpoints
-            )
+        .task(id: preflightKey) {
+            await loadPreflight()
         }
         .task(id: ReportPollingKey(
             meetingID: meetingID,
@@ -97,7 +101,10 @@ struct MeetingReportsSection: View {
 
     @ViewBuilder
     private var reportRows: some View {
+        formatPicker
         modelPicker
+        Button("Configure API connection", systemImage: "network", action: showLanguageModels)
+            .accessibilityIdentifier("meeting-configure-api")
 
         if let errorMessage = presentation.errorMessage {
             HStack(alignment: .firstTextBaseline, spacing: Steno.Space.s) {
@@ -141,7 +148,7 @@ struct MeetingReportsSection: View {
                 )
                 Spacer(minLength: Steno.Space.s)
                 if hasTranscript,
-                   preflightError != nil,
+                   currentPreflightError != nil,
                    shouldShowPreflightRetry
                 {
                     Button("Try again") {
@@ -152,15 +159,7 @@ struct MeetingReportsSection: View {
             }
         }
 
-        if let notice = externalNotice {
-            reportMessage(
-                notice.text,
-                systemImage: "arrow.up.forward.circle",
-                color: notice.isPlaintext
-                    ? Steno.Colors.uncertain
-                    : Color(uiColor: .secondaryLabel)
-            )
-        } else if let externalNoticeError {
+        if let externalNoticeError {
             reportMessage(
                 externalNoticeError,
                 systemImage: "exclamationmark.triangle",
@@ -173,11 +172,11 @@ struct MeetingReportsSection: View {
         if let report = presentation.shownReport {
             reportContent(report)
         } else if presentation.isPending {
-            Text("The minutes are being generated. You can leave this meeting and return later.")
+            Text("You can leave this meeting and return later.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
         } else {
-            Text("No minutes have been generated yet. Choose a model and generate them when the transcript is ready.")
+            Text("No summary yet.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
         }
@@ -185,6 +184,39 @@ struct MeetingReportsSection: View {
 
     private var hasCurrentIdentity: Bool {
         identity.token(for: meetingID) != nil
+    }
+
+    private var hasTranscript: Bool {
+        transcriptRevisionID != nil
+    }
+
+    private var preflightKey: MeetingReportGenerationRequest.Source? {
+        guard let token = identity.token(for: meetingID),
+              let revisionID = transcriptRevisionID,
+              let generation = app.runtimeSnapshot()?.generation
+        else { return nil }
+        return MeetingReportGenerationRequest.Source(
+            token: token,
+            revisionID: revisionID,
+            runtimeGeneration: generation
+        )
+    }
+
+    private var currentPreflight: TemplateRenderPreflight? {
+        guard let preflightKey, preflightKey == loadedPreflightKey else { return nil }
+        return preflight
+    }
+
+    private var currentPreflightError: String? {
+        guard let preflightKey, preflightKey == loadedPreflightKey else { return nil }
+        return preflightError
+    }
+
+    private var externalConfirmationIsPresented: Binding<Bool> {
+        Binding(
+            get: { externalConfirmation != nil },
+            set: { if !$0 { externalConfirmation = nil } }
+        )
     }
 
     private var shouldShowPreflightRetry: Bool {
@@ -199,6 +231,10 @@ struct MeetingReportsSection: View {
             } else {
                 Picker("Language model", selection: selectedEndpointID) {
                     Text("Apple Intelligence (on device)").tag(UUID?.none)
+                    if let unavailableSelection {
+                        Text(unavailableSelection.name).tag(Optional(unavailableSelection.id))
+                            .disabled(true)
+                    }
                     ForEach(textModels.endpoints, id: \.id) { endpoint in
                         Text("\(endpoint.name) (\(endpoint.hosting.displayName))")
                             .tag(Optional(endpoint.id))
@@ -209,14 +245,33 @@ struct MeetingReportsSection: View {
         .disabled(presentation.isPending)
     }
 
+    private var pendingFormat: MeetingReportFormat? {
+        MeetingReportFormat(templateID: presentation.pendingTemplateID)
+    }
+
+    @ViewBuilder
+    private var formatPicker: some View {
+        if presentation.pendingJobID == nil {
+            Picker("Format", selection: $preferences.format) {
+                ForEach(MeetingReportFormat.allCases, id: \.self) { format in
+                    Text(format.title).tag(format)
+                }
+            }
+            .disabled(presentation.isPending)
+        } else if let pendingFormat {
+            LabeledContent("Format") {
+                Text(pendingFormat.title)
+            }
+        }
+    }
+
     private var selectedEndpointID: Binding<UUID?> {
         Binding(
-            get: { selectedEndpointSnapshot?.id },
+            get: { preferences.endpoint?.id },
             set: { endpointID in
-                selectedEndpointSnapshot = endpointID.flatMap { selectedID in
+                preferences.endpoint = endpointID.flatMap { selectedID in
                     textModels.endpoints.first { $0.id == selectedID }?.snapshot
                 }
-                textModels.selectedEndpointID = endpointID
             }
         )
     }
@@ -224,7 +279,7 @@ struct MeetingReportsSection: View {
     private var generationControls: some View {
         VStack(alignment: .leading, spacing: Steno.Space.s) {
             Button {
-                generate()
+                requestGeneration()
             } label: {
                 if presentation.isStarting {
                     ProgressView()
@@ -239,14 +294,30 @@ struct MeetingReportsSection: View {
             .disabled(
                 !viewState.canGenerate
                     || !presentation.canBeginGeneration
-                    || preflight == nil
+                    || currentPreflight == nil
                     || externalNoticeError != nil
             )
+            .alert(
+                "External model",
+                isPresented: externalConfirmationIsPresented,
+                presenting: externalConfirmation
+            ) { confirmation in
+                Button("Cancel", role: .cancel) {}
+                Button("Send and generate") {
+                    generate(confirmation.request)
+                }
+            } message: { confirmation in
+                Text(
+                    confirmation.notice.text + "\n\n"
+                        + String(localized: "Model: \(confirmation.modelID)") + "\n"
+                        + String(localized: "Format") + " · " + String(localized: confirmation.request.format.title)
+                )
+            }
 
             if presentation.pendingJobID != nil {
                 HStack(spacing: Steno.Space.s) {
                     ProgressView()
-                    Text("Generating minutes…")
+                    Text(pendingFormat?.progressTitle ?? "Generating…")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                     Spacer(minLength: Steno.Space.s)
@@ -310,6 +381,7 @@ struct MeetingReportsSection: View {
             ForEach(presentation.reports, id: \.runID) { report in
                 Button {
                     presentation.select(report.runID)
+                    preferences.selectedRunID = report.runID
                 } label: {
                     if presentation.isShownVersion(report) {
                         Label(versionLabel(report), systemImage: "checkmark")
@@ -351,19 +423,26 @@ struct MeetingReportsSection: View {
 
     private var viewState: MeetingReportsViewState {
         MeetingReportsViewState(
-            hasReport: presentation.shownReport != nil,
+            hasReport: presentation.reports.contains {
+                $0.result.template.id == preferences.format.templateID
+            },
             hasTranscript: hasTranscript,
             hasUnconfirmedSpeakers: hasUnconfirmedSpeakers,
             usesExternalEndpoint: endpointDisplay.usesExternalEndpoint,
-            appleAvailability: FoundationModelsProvider().availability
+            appleAvailability: appleAvailability,
+            format: preferences.format
         )
+    }
+
+    private var appleAvailability: TextModelAvailability {
+        FoundationModelsProvider().availability
     }
 
     private var blockingMessage: String? {
         if !hasTranscript {
             return viewState.availabilityMessage.map { String(localized: $0) }
         }
-        if let preflightError { return preflightError }
+        if let currentPreflightError { return currentPreflightError }
         return viewState.availabilityMessage.map { String(localized: $0) }
     }
 
@@ -379,12 +458,12 @@ struct MeetingReportsSection: View {
         } ?? false
     }
 
-    private var externalNotice: LocalizedExternalModelNotice? {
-        guard let snapshot = endpointDisplay.endpointSnapshot,
-              let preflight
-        else { return nil }
-        return try? LocalizedExternalModelNotice.make(
-            endpoint: TextModelEndpoint(snapshot: snapshot),
+    private func externalNotice(
+        for endpoint: TextModelEndpointSnapshot,
+        preflight: TemplateRenderPreflight
+    ) throws -> LocalizedExternalModelNotice {
+        try LocalizedExternalModelNotice.make(
+            endpoint: TextModelEndpoint(snapshot: endpoint),
             disclosure: preflight.disclosure,
             localDeviceDescription: localDeviceDescription
         )
@@ -395,13 +474,9 @@ struct MeetingReportsSection: View {
             return String(localized: "The selected text-model endpoint is no longer available.")
         }
         guard let snapshot = endpointDisplay.endpointSnapshot,
-              let preflight else { return nil }
+              let preflight = currentPreflight else { return nil }
         do {
-            _ = try ExternalModelNotice(
-                endpoint: TextModelEndpoint(snapshot: snapshot),
-                disclosure: preflight.disclosure,
-                localDeviceDescription: localDeviceDescription
-            )
+            _ = try externalNotice(for: snapshot, preflight: preflight)
             return nil
         } catch {
             return error.localizedDescription
@@ -409,14 +484,26 @@ struct MeetingReportsSection: View {
     }
 
     private var endpointDisplay: ReportTextModelDisplay {
-        ReportTextModelDisplay.resolve(
+        if presentation.pendingJobID == nil, let unavailableSelection {
+            return .unavailableExternal(unavailableSelection.id.uuidString)
+        }
+        return ReportTextModelDisplay.resolve(
             isPending: presentation.pendingJobID != nil,
             pendingEndpointID: presentation.pendingEndpointID,
             pendingEndpointSnapshot: presentation.pendingEndpointSnapshot,
             pendingNativeGemmaModelSnapshot: presentation.pendingNativeGemmaModelSnapshot,
-            selectedEndpointSnapshot: selectedEndpointSnapshot,
+            selectedEndpointSnapshot: currentEndpointSnapshot,
             configuredEndpoints: textModels.endpoints
         )
+    }
+
+    private var currentEndpointSnapshot: TextModelEndpointSnapshot? {
+        guard let id = preferences.endpoint?.id else { return nil }
+        return textModels.endpoints.first { $0.id == id }?.snapshot
+    }
+
+    private var unavailableSelection: TextModelEndpointSnapshot? {
+        currentEndpointSnapshot == nil ? preferences.endpoint : nil
     }
 
     private var localDeviceDescription: String {
@@ -428,42 +515,90 @@ struct MeetingReportsSection: View {
             date: .abbreviated,
             time: .shortened
         )
-        return "\(date) · \(MeetingReportsPresentation.engineLabel(report.result.engine))"
+        let storedFormat = MeetingReportFormat.storedTitle(report.result.template)
+        return "\(storedFormat) · \(date) · \(MeetingReportsPresentation.engineLabel(report.result.engine))"
     }
 
     private func versionLabel(_ report: StoredTemplateResult) -> String {
         MeetingReportsPresentation.versionLabel(report)
     }
 
-    private func generate() {
-        guard let token = identity.token(for: meetingID) else { return }
-        guard presentation.beginGeneration() else { return }
-        guard let preflight else {
-            presentation.failedToStart("The report inputs are not ready yet.")
+    private func requestGeneration() {
+        guard isCurrentMeeting(),
+              viewState.canGenerate,
+              presentation.canBeginGeneration,
+              let key = preflightKey,
+              let preflight = currentPreflight,
+              unavailableSelection == nil else { return }
+        let request = MeetingReportGenerationRequest(
+            source: key,
+            preflight: preflight,
+            endpoint: currentEndpointSnapshot,
+            format: preferences.format
+        )
+        guard let endpoint = request.endpoint else {
+            generate(request)
             return
         }
-        let endpoint = selectedEndpointSnapshot
+        do {
+            externalConfirmation = ExternalConfirmation(
+                request: request,
+                modelID: endpoint.modelID,
+                notice: try externalNotice(for: endpoint, preflight: preflight)
+            )
+        } catch {
+            presentation.actionFailed(error.localizedDescription)
+        }
+    }
+
+    private func generate(_ request: MeetingReportGenerationRequest) {
+        guard generationIsCurrent(request) else {
+            presentation.actionFailed(staleGenerationMessage)
+            return
+        }
+        guard presentation.beginGeneration() else { return }
         informationMessage = nil
         Task {
+            guard generationIsCurrent(request) else {
+                presentation.failedToStart(staleGenerationMessage)
+                return
+            }
             do {
                 let job = try await app.requestMeetingMinutes(
-                    meetingID: token.value,
-                    textModelEndpointID: endpoint?.id.uuidString,
-                    textModelEndpointSnapshot: endpoint,
-                    preflight: preflight
+                    meetingID: request.source.token.value,
+                    textModelEndpointID: request.endpoint?.id.uuidString,
+                    textModelEndpointSnapshot: request.endpoint,
+                    templateID: request.format.templateID,
+                    preflight: request.preflight
                 )
-                guard identity.accepts(token, currentValue: meetingID) else {
+                guard identity.accepts(request.source.token, currentValue: meetingID) else {
                     return
                 }
                 presentation.accepted(job: job)
             } catch {
-                guard identity.accepts(token, currentValue: meetingID) else {
+                guard identity.accepts(request.source.token, currentValue: meetingID) else {
                     return
                 }
                 presentation.failedToStart(error.localizedDescription)
-                await loadPreflight(token)
+                await loadPreflight()
             }
         }
+    }
+
+    private var staleGenerationMessage: String {
+        String(localized: "The report inputs or model destination changed. Please try again.")
+    }
+
+    private func generationIsCurrent(_ request: MeetingReportGenerationRequest) -> Bool {
+        isCurrentMeeting()
+            && preferences.meetingID == meetingID
+            && unavailableSelection == nil
+            && request.matches(
+                source: preflightKey,
+                preflight: currentPreflight,
+                endpoint: currentEndpointSnapshot,
+                format: preferences.format
+            )
     }
 
     private func cancel() {
@@ -483,7 +618,7 @@ struct MeetingReportsSection: View {
                 }
                 switch error {
                 case .cancellationTooLate:
-                    informationMessage = "The minutes are already finishing. Steno is waiting for the saved result."
+                    informationMessage = String(localized: "The summary is almost ready. Steno is waiting for the saved result.")
                 default:
                     presentation.actionFailed(error.localizedDescription)
                 }
@@ -500,7 +635,7 @@ struct MeetingReportsSection: View {
     private func retryInitialLoad() {
         guard let token = identity.token(for: meetingID) else { return }
         Task {
-            await loadPreflight(token)
+            await loadPreflight()
             guard !Task.isCancelled,
                   identity.accepts(token, currentValue: meetingID)
             else { return }
@@ -508,23 +643,30 @@ struct MeetingReportsSection: View {
         }
     }
 
-    private func loadPreflight(
-        _ token: ViewIdentityGeneration<MeetingID>.Token
-    ) async {
-        guard identity.accepts(token, currentValue: meetingID) else { return }
+    private func loadPreflight() async {
+        guard let key = preflightKey else { return }
+        preflightLoadGeneration &+= 1
+        let loadGeneration = preflightLoadGeneration
         preflight = nil
         preflightError = nil
+        loadedPreflightKey = nil
         do {
-            let loaded = try await app.reportPreflight(for: token.value)
+            let loaded = try await app.reportPreflight(for: key.token.value)
             guard !Task.isCancelled,
-                  identity.accepts(token, currentValue: meetingID)
+                  preflightKey == key,
+                  preflightLoadGeneration == loadGeneration,
+                  loaded.meetingID == key.token.value,
+                  loaded.revisionID == key.revisionID
             else { return }
             preflight = loaded
+            loadedPreflightKey = key
         } catch {
             guard !Task.isCancelled,
-                  identity.accepts(token, currentValue: meetingID)
+                  preflightKey == key,
+                  preflightLoadGeneration == loadGeneration
             else { return }
             preflightError = error.localizedDescription
+            loadedPreflightKey = key
         }
     }
 
@@ -552,9 +694,15 @@ struct MeetingReportsSection: View {
             guard !Task.isCancelled,
                   identity.accepts(token, currentValue: meetingID)
             else { return }
+            let previousSelection = presentation.selectedRunID
             presentation.reconcile(reports: snapshot.reports, jobs: snapshot.jobs)
+            if preferences.meetingID == meetingID,
+               preferences.selectedRunID == previousSelection,
+               presentation.selectedRunID != previousSelection {
+                preferences.selectedRunID = presentation.selectedRunID
+            }
             if presentation.consumePreflightRefreshRequest() {
-                await loadPreflight(token)
+                await loadPreflight()
             }
         } catch {
             guard !Task.isCancelled,

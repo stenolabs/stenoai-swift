@@ -807,6 +807,7 @@ final class AppModel {
 
     var canStartRecording: Bool {
         recording.canRecord
+            && !recording.isActive
             && !runtimeTransitionBarrierIsActive
             && !runtimeChanges.isRunning
             && bootstrapTask == nil
@@ -911,10 +912,12 @@ final class AppModel {
         scheduleRuntimeRecoveryAfterRecording(RuntimeRecoveryIntent(recovery))
     }
 
-    func stopRecording() async {
-        await recording.stop()
+    func stopRecording() async -> MeetingID? {
+        guard recording.isActive else { return nil }
+        let meetingID = await recording.stop()
         await reloadMeetings()
         await recordingDidBecomeIdle()
+        return meetingID
     }
 
     func allowAndInstallDiarizationModels() async {

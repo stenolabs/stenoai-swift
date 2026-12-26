@@ -682,21 +682,28 @@ private struct EndpointEditorInput: View {
     }
 
     var body: some View {
-        if field.inputConfiguration.isSecure {
-            SecureField(title, text: $text, prompt: prompt)
-                .modifier(EndpointEditorFieldModifier(
-                    field: field,
-                    focusedField: focusedField,
-                    onSubmit: onSubmit
-                ))
-        } else {
-            TextField(title, text: $text, prompt: prompt)
-                .modifier(EndpointEditorFieldModifier(
-                    field: field,
-                    focusedField: focusedField,
-                    onSubmit: onSubmit
-                ))
+        VStack(alignment: .leading, spacing: Steno.Space.xs) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .accessibilityHidden(true)
+
+            if field.inputConfiguration.isSecure {
+                configuredInput(SecureField(title, text: $text, prompt: prompt))
+            } else {
+                configuredInput(TextField(title, text: $text, prompt: prompt))
+            }
         }
+    }
+
+    private func configuredInput(_ input: some View) -> some View {
+        input
+            .modifier(EndpointEditorFieldModifier(
+                field: field,
+                focusedField: focusedField,
+                onSubmit: onSubmit
+            ))
+            .accessibilityLabel(Text(title))
+            .accessibilityIdentifier("endpoint-editor-field-\(field.rawValue)")
     }
 }
 

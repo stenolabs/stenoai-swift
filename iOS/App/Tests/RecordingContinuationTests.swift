@@ -202,7 +202,7 @@ struct RecordingContinuationTests {
         try await Task.sleep(for: .milliseconds(50))
         fixture.device.holdsSession = false
         await starting.value
-        await stopping.value
+        _ = await stopping.value
 
         #expect(!fixture.model.isActive)
         #expect(fixture.device.openSessions == 0)

@@ -31,7 +31,7 @@ struct RecordingView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     @FocusState private var notesFocused: Bool
-    let showReadiness: () -> Void
+    let router: NavigationRouter
 
     /// The longest line of text still comfortable to read, and the width the
     /// controls stop growing at. Beyond this a wider window only adds margin.
@@ -129,8 +129,13 @@ struct RecordingView: View {
                 .accessibilityIdentifier("recording-open-microphone-settings")
             }
 
-            if app.models.isReady(for: app.language.locale) == false {
-                Button("Open audio readiness", action: showReadiness)
+            if !model.isActive,
+               !app.language.recordingSelection.effectiveLocaleWasChosenExplicitly,
+               !app.language.available.isEmpty {
+                Button("Confirm transcription language") { router.select(.readiness) }
+                    .buttonStyle(.bordered)
+            } else if app.models.isReady(for: app.language.locale) == false {
+                Button("Open audio readiness") { router.select(.readiness) }
                     .buttonStyle(.bordered)
             }
         }
@@ -190,7 +195,7 @@ struct RecordingView: View {
             )
         case .preparing:
             return StatusMessage(
-                text: String(localized: "Preparing the recogniser…"),
+                text: String(localized: "Preparing to record…"),
                 symbol: "hourglass",
                 tint: .secondary
             )
@@ -369,15 +374,11 @@ struct RecordingView: View {
             .accessibilityIdentifier("recording-add-marker")
 
             Button {
-                Task {
-                    if model.isActive {
-                        await app.stopRecording()
-                        // The finished meeting has to reach the sidebar, or it
-                        // looks like the recording went nowhere.
-                    } else {
-                        _ = await app.startRecording()
-                        await app.reloadMeetings()
-                    }
+                let actions = StenoCommandActions(model: app)
+                if model.isActive {
+                    Task { await actions.stop(in: router) }
+                } else {
+                    Task { await actions.start() }
                 }
             } label: {
                 Label(
@@ -388,8 +389,7 @@ struct RecordingView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(model.isActive ? .red : .accentColor)
-            // Nothing to record into until the library is open.
-            .disabled(!app.canStartRecording)
+            .disabled(model.isActive ? !model.canStop : !app.canStartRecording)
             .accessibilityLabel(Text(
                 model.isActive
                     ? RecordingAccessibilityPresentation.stopLabel

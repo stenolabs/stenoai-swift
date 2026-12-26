@@ -62,6 +62,7 @@ extension AppModel {
         meetingID: MeetingID,
         textModelEndpointID: String?,
         textModelEndpointSnapshot: TextModelEndpointSnapshot? = nil,
+        templateID: String = Template.meetingMinutes.id,
         preflight: TemplateRenderPreflight
     ) async throws -> Job {
         let runtime = try reportRuntime()
@@ -73,7 +74,7 @@ extension AppModel {
             library: runtime.library,
             jobStore: runtime.jobStore,
             meetingID: meetingID,
-            templateID: Template.meetingMinutes.id,
+            templateID: templateID,
             textModelEndpointID: textModelEndpointID,
             textModelEndpointSnapshot: textModelEndpointSnapshot,
             preflight: preflight

@@ -16,7 +16,9 @@ import SwiftUI
 /// a marker beside a name, and a guess visibly marked as a guess.
 struct MeetingDetailView: View {
     @Environment(AppModel.self) private var app
+    @Environment(TextModelSettings.self) private var textModels
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let meetingID: MeetingID
     let router: NavigationRouter
     var showAudioReadiness: () -> Void = {}
@@ -28,6 +30,9 @@ struct MeetingDetailView: View {
     @State private var jobs: [Job] = []
     @State private var didLoad = false
     @State private var query = ""
+    @State private var detailPane: DetailPane = .transcript
+    @State private var reportPreferences = MeetingReportPreferences()
+    @State private var isShowingLanguageModels = false
     @State private var isShowingMeetingTransfer = false
     @State private var diarizationState: MeetingDiarizationJobState = .unavailable
     @State private var isRequestingDiarization = false
@@ -48,6 +53,11 @@ struct MeetingDetailView: View {
 
     private static let readableWidth: CGFloat = 720
 
+    private enum DetailPane: Hashable {
+        case transcript
+        case summary
+    }
+
     /// Read from the process-wide publication rather than view-local state:
     /// every window observes the exact same meeting/review pair, and a
     /// review action in one window is visible in another without a manual
@@ -66,6 +76,16 @@ struct MeetingDetailView: View {
 
         actionPresentationContent
         .sheet(isPresented: $showBrief) { MeetingBriefView(meetingID: meetingID) }
+        .sheet(isPresented: $isShowingLanguageModels) {
+            NavigationStack {
+                TextModelSettingsView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { isShowingLanguageModels = false }
+                        }
+                    }
+            }
+        }
         .safeAreaInset(edge: .top, spacing: 0) {
             ShortRecordingBanner(meetingID: meetingID)
         }
@@ -201,8 +221,15 @@ struct MeetingDetailView: View {
                     // The request belongs to this focused scene's router. A
                     // detail being replaced for another route must not steal
                     // focus during that transition.
-                    guard router.selectedMeetingID == meetingID else { return }
+                    guard router.selectedMeetingID == meetingID, !isShowingLanguageModels else { return }
+                    detailPane = .transcript
                     transcriptSearchIsFocused = true
+                }
+                .onChange(of: transcriptSearchIsFocused) { _, focused in
+                    if focused, !isShowingLanguageModels { detailPane = .transcript }
+                }
+                .onChange(of: detailPane) { _, pane in
+                    if pane == .summary { transcriptSearchIsFocused = false }
                 }
                 .sheet(isPresented: $isShowingMeetingTransfer) {
                     MeetingTransferExportSheet(meetingID: meetingID)
@@ -269,6 +296,18 @@ struct MeetingDetailView: View {
 
     private var meetingContent: some View {
         VStack(spacing: 0) {
+            if didLoad, hasCurrentIdentity {
+                Group {
+                    if dynamicTypeSize.isAccessibilitySize {
+                        detailPanePicker.pickerStyle(.menu)
+                    } else {
+                        detailPanePicker.pickerStyle(.segmented)
+                    }
+                }
+                .padding(.horizontal)
+                .padding(.vertical, Steno.Space.xs)
+                .accessibilityIdentifier("meeting-detail-pane-picker")
+            }
             if let currentMeeting, DemoBadge.shouldShow(for: currentMeeting) {
                 HStack {
                     DemoBadge(meeting: currentMeeting)
@@ -287,6 +326,13 @@ struct MeetingDetailView: View {
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+        }
+    }
+
+    private var detailPanePicker: some View {
+        Picker("Meeting", selection: $detailPane) {
+            Text("Transcript").tag(DetailPane.transcript)
+            Text("Summary").tag(DetailPane.summary)
         }
     }
 
@@ -314,16 +360,32 @@ struct MeetingDetailView: View {
                     }
                 }
             }
-            MeetingAudioPlaybackSection(state: audioPlaybackState)
-            failedParakeetSection
-            MeetingReportsSection(
-                meetingID: meetingID,
-                review: review,
-                hasTranscript: revision?.turns.isEmpty == false,
-                unrecordedTracks: meeting?.unrecordedTracks ?? []
-            )
-            transcriptSection()
+            switch detailPane {
+            case .transcript:
+                MeetingAudioPlaybackSection(state: audioPlaybackState)
+                failedParakeetSection
+                transcriptSection()
+            case .summary:
+                if audioPlaybackState.isCurrentSource(app: app),
+                   app.audioPlayback.isPlaying || app.audioPlayback.isBusy {
+                    MeetingAudioPlaybackSection(state: audioPlaybackState)
+                }
+                MeetingReportsSection(
+                    meetingID: meetingID,
+                    review: review,
+                    transcriptRevisionID: revision.flatMap { $0.turns.isEmpty ? nil : $0.id },
+                    unrecordedTracks: meeting?.unrecordedTracks ?? [],
+                    isCurrentMeeting: { router.selectedMeetingID == meetingID && detailPane == .summary },
+                    showLanguageModels: {
+                        guard router.selectedMeetingID == meetingID, detailPane == .summary else { return }
+                        isShowingLanguageModels = true
+                        transcriptSearchIsFocused = false
+                    },
+                    preferences: $reportPreferences
+                )
+            }
         }
+        .id(detailPane)
         .listStyle(.plain)
         .environment(\.defaultMinListRowHeight, 0)
     }
@@ -342,6 +404,7 @@ struct MeetingDetailView: View {
                 Button("Run with Apple") {
                     retryFinalASRWithApple(failedParakeetJob)
                 }
+                transcriptionModelsButton
             }
         }
     }
@@ -411,7 +474,18 @@ struct MeetingDetailView: View {
                         .foregroundStyle(.secondary)
                 }
                 .padding(.vertical, Steno.Space.s)
+                if failedParakeetJob == nil, duration != nil,
+                   MeetingActionPolicy.canRetranscribe(status: currentMeeting?.status),
+                   MeetingJobPresentation.make(jobs) == nil {
+                    transcriptionModelsButton
+                }
             }
+        }
+    }
+
+    private var transcriptionModelsButton: some View {
+        Button("Transcription models", systemImage: "waveform.and.mic") {
+            router.selection = .transcriptionModels
         }
     }
 
@@ -659,7 +733,16 @@ struct MeetingDetailView: View {
         duration = nil
         jobs = []
         didLoad = false
-        query = ""
+        if reportPreferences.meetingID != meetingID {
+            query = ""
+            transcriptSearchIsFocused = false
+            detailPane = .transcript
+            isShowingLanguageModels = false
+            reportPreferences.selectMeeting(
+                meetingID,
+                defaultEndpoint: textModels.selectedEndpoint?.snapshot
+            )
+        }
         isShowingMeetingTransfer = false
         diarizationState = .unavailable
         isRequestingDiarization = false

@@ -3,6 +3,116 @@ import StenoDomain
 import StenoIntelligence
 import StenoPipeline
 
+enum MeetingReportFormat: CaseIterable, Hashable {
+    case shortSummary
+    case fullMinutes
+
+    var templateID: String {
+        switch self {
+        case .shortSummary: Template.basicSummary.id
+        case .fullMinutes: Template.meetingMinutes.id
+        }
+    }
+
+    init?(templateID: String?) {
+        guard let format = Self.allCases.first(where: { $0.templateID == templateID }) else {
+            return nil
+        }
+        self = format
+    }
+
+    var title: LocalizedStringResource {
+        switch self {
+        case .shortSummary: "Short summary"
+        case .fullMinutes: "Full minutes"
+        }
+    }
+
+    var generationTitle: LocalizedStringResource {
+        switch self {
+        case .shortSummary: "Generate summary"
+        case .fullMinutes: "Generate minutes"
+        }
+    }
+
+    var progressTitle: LocalizedStringResource {
+        switch self {
+        case .shortSummary: "Generating summary…"
+        case .fullMinutes: "Generating minutes…"
+        }
+    }
+
+    static func storedTitle(
+        _ template: Template,
+        locale: Locale = .autoupdatingCurrent
+    ) -> String {
+        let format = Self(templateID: template.id)
+        guard template == Template.basicSummary || template == Template.meetingMinutes,
+              var title = format?.title else {
+            return template.name
+        }
+        title.locale = locale
+        return String(localized: title)
+    }
+}
+
+struct MeetingReportPreferences {
+    private(set) var meetingID: MeetingID?
+    var format: MeetingReportFormat = .shortSummary
+    var endpoint: TextModelEndpointSnapshot?
+    var selectedRunID: RunID?
+
+    mutating func selectMeeting(
+        _ meetingID: MeetingID,
+        defaultEndpoint: TextModelEndpointSnapshot?
+    ) {
+        guard self.meetingID != meetingID else { return }
+        self.meetingID = meetingID
+        format = .shortSummary
+        endpoint = defaultEndpoint
+        selectedRunID = nil
+    }
+}
+
+struct MeetingReportGenerationRequest: Equatable {
+    struct Source: Equatable {
+        let token: ViewIdentityGeneration<MeetingID>.Token
+        let revisionID: RevisionID
+        let runtimeGeneration: UInt64
+    }
+
+    let source: Source
+    let preflight: TemplateRenderPreflight
+    let endpoint: TextModelEndpointSnapshot?
+    let format: MeetingReportFormat
+
+    init(
+        source: Source,
+        preflight: TemplateRenderPreflight,
+        endpoint: TextModelEndpointSnapshot?,
+        format: MeetingReportFormat = .shortSummary
+    ) {
+        self.source = source
+        self.preflight = preflight
+        self.endpoint = endpoint
+        self.format = format
+    }
+
+    func matches(
+        source: Source?,
+        preflight: TemplateRenderPreflight?,
+        endpoint: TextModelEndpointSnapshot?,
+        format: MeetingReportFormat = .shortSummary
+    ) -> Bool {
+        self.source == source
+            && self.preflight == preflight
+            && self.preflight.meetingID == self.source.token.value
+            && self.preflight.revisionID == self.source.revisionID
+            && self.endpoint == endpoint
+            && self.format == format
+    }
+}
+
 struct MeetingReportsPresentation: Equatable {
     var reports: [StoredTemplateResult] = []
     var selectedRunID: RunID?
@@ -10,6 +120,7 @@ struct MeetingReportsPresentation: Equatable {
     private(set) var pendingEndpointSnapshot: TextModelEndpointSnapshot?
     private(set) var pendingEndpointID: String?
     private(set) var pendingNativeGemmaModelSnapshot: NativeGemmaModelSnapshot?
+    private(set) var pendingTemplateID: String?
     var isStarting = false
     var errorMessage: String?
     private(set) var needsPreflightRefresh = false
@@ -20,9 +131,12 @@ struct MeetingReportsPresentation: Equatable {
 
     init(
         reports: [StoredTemplateResult] = [],
+        selectedRunID: RunID? = nil,
         failureLedger: TemplateRenderPinsFailureObservationLedger = .process
     ) {
         self.reports = reports
+        self.selectedRunID = selectedRunID
+        selectionWasManual = selectedRunID != nil
         self.failureLedger = failureLedger
     }
 
@@ -51,10 +165,7 @@ struct MeetingReportsPresentation: Equatable {
 
     mutating func accepted(job: Job) {
         isStarting = false
-        pendingJobID = job.id
-        pendingEndpointSnapshot = job.textModelEndpointSnapshot
-        pendingEndpointID = job.textModelEndpointID
-        pendingNativeGemmaModelSnapshot = job.nativeGemmaModelSnapshot
+        recordPendingJob(job)
         errorMessage = nil
         needsPreflightRefresh = false
         snapshotFailureIsCurrent = false
@@ -63,10 +174,7 @@ struct MeetingReportsPresentation: Equatable {
 
     mutating func failedToStart(_ message: String) {
         isStarting = false
-        pendingJobID = nil
-        pendingEndpointSnapshot = nil
-        pendingEndpointID = nil
-        pendingNativeGemmaModelSnapshot = nil
+        clearPendingJob()
         errorMessage = message
         needsPreflightRefresh = false
         snapshotFailureIsCurrent = false
@@ -107,7 +215,7 @@ struct MeetingReportsPresentation: Equatable {
            pendingJobID == nil,
            let failed = failureLedger.claimLatestFailure(in: jobs) {
             errorMessage = failed.errorMessage
-                ?? "Generate the minutes again to confirm the current inputs."
+                ?? String(localized: "Generate the summary again to confirm the current inputs.")
             needsPreflightRefresh = true
             snapshotFailureIsCurrent = false
         }
@@ -117,9 +225,7 @@ struct MeetingReportsPresentation: Equatable {
         else {
             return
         }
-        pendingEndpointSnapshot = pending.textModelEndpointSnapshot
-        pendingEndpointID = pending.textModelEndpointID
-        pendingNativeGemmaModelSnapshot = pending.nativeGemmaModelSnapshot
+        recordPendingJob(pending)
         let expectedRunID = PipelineRunIdentity.runID(for: pending)
 
         switch pending.status {
@@ -133,33 +239,20 @@ struct MeetingReportsPresentation: Equatable {
                 if !selectionWasManual {
                     selectedRunID = expectedRunID
                 }
-                self.pendingJobID = nil
-                pendingEndpointSnapshot = nil
-                pendingEndpointID = nil
-                pendingNativeGemmaModelSnapshot = nil
             } else {
-                self.pendingJobID = nil
-                pendingEndpointSnapshot = nil
-                pendingEndpointID = nil
-                pendingNativeGemmaModelSnapshot = nil
-                errorMessage = "The minutes finished without a readable result."
+                errorMessage = String(localized: "The summary finished without a readable result.")
             }
+            clearPendingJob()
         case .failed:
-            self.pendingJobID = nil
-            pendingEndpointSnapshot = nil
-            pendingEndpointID = nil
-            pendingNativeGemmaModelSnapshot = nil
+            clearPendingJob()
             errorMessage = pending.errorMessage
-                ?? "The minutes could not be generated."
+                ?? String(localized: "The summary could not be generated.")
             needsPreflightRefresh = pending.failureReason == .templateRenderInputChanged
                 || pending.failureReason == .templateRenderPinsRequired
                 || pending.failureReason == .textModelEndpointConfigurationIncomplete
             snapshotFailureIsCurrent = false
         case .cancelled:
-            self.pendingJobID = nil
-            pendingEndpointSnapshot = nil
-            pendingEndpointID = nil
-            pendingNativeGemmaModelSnapshot = nil
+            clearPendingJob()
             errorMessage = nil
             needsPreflightRefresh = false
             snapshotFailureIsCurrent = false
@@ -185,11 +278,24 @@ struct MeetingReportsPresentation: Equatable {
                   $0.kind == .templateRender
                       && ($0.status == .queued || $0.status == .running)
               }) else { return }
-        pendingJobID = active.id
-        pendingEndpointSnapshot = active.textModelEndpointSnapshot
-        pendingEndpointID = active.textModelEndpointID
-        pendingNativeGemmaModelSnapshot = active.nativeGemmaModelSnapshot
+        recordPendingJob(active)
         selectionWasManual = false
+    }
+
+    private mutating func recordPendingJob(_ job: Job) {
+        pendingJobID = job.id
+        pendingEndpointSnapshot = job.textModelEndpointSnapshot
+        pendingEndpointID = job.textModelEndpointID
+        pendingNativeGemmaModelSnapshot = job.nativeGemmaModelSnapshot
+        pendingTemplateID = job.templateID
+    }
+
+    private mutating func clearPendingJob() {
+        pendingJobID = nil
+        pendingEndpointSnapshot = nil
+        pendingEndpointID = nil
+        pendingNativeGemmaModelSnapshot = nil
+        pendingTemplateID = nil
     }
 
     static func engineLabel(
@@ -213,7 +319,8 @@ struct MeetingReportsPresentation: Equatable {
         formatter.timeZone = timeZone
         formatter.dateStyle = .medium
         formatter.timeStyle = .medium
-        return "\(formatter.string(from: report.result.createdAt)) · "
+        return "\(MeetingReportFormat.storedTitle(report.result.template, locale: locale)) · "
+            + "\(formatter.string(from: report.result.createdAt)) · "
             + engineLabel(report.result.engine, locale: locale)
     }
 
@@ -278,16 +385,17 @@ struct MeetingReportsViewState: Equatable {
         hasTranscript: Bool,
         hasUnconfirmedSpeakers: Bool,
         usesExternalEndpoint: Bool,
-        appleAvailability: TextModelAvailability
+        appleAvailability: TextModelAvailability,
+        format: MeetingReportFormat = .shortSummary
     ) {
-        actionTitle = Self.actionTitle(hasReport: hasReport)
+        actionTitle = Self.actionTitle(hasReport: hasReport, format: format)
         speakerHint = hasUnconfirmedSpeakers
-            ? "Some speakers are still unconfirmed. Minutes use generic speaker labels until you confirm them."
+            ? "Some speakers are still unconfirmed. Generated reports use generic speaker labels until you confirm them."
             : nil
 
         if !hasTranscript {
             canGenerate = false
-            availabilityMessage = "A transcript is required before minutes can be generated."
+            availabilityMessage = "A transcript is required to generate a summary."
         } else if usesExternalEndpoint {
             canGenerate = true
             availabilityMessage = nil
@@ -300,8 +408,11 @@ struct MeetingReportsViewState: Equatable {
         }
     }
 
-    static func actionTitle(hasReport: Bool) -> LocalizedStringResource {
-        hasReport ? "Regenerate" : "Generate minutes"
+    static func actionTitle(
+        hasReport: Bool,
+        format: MeetingReportFormat = .shortSummary
+    ) -> LocalizedStringResource {
+        hasReport ? "Regenerate" : format.generationTitle
     }
 
     /// The minutes as text for the clipboard.

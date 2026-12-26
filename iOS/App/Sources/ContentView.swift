@@ -28,7 +28,7 @@ struct ContentView: View {
             // Only when the user is somewhere else. On the recording screen
             // itself the strip would repeat what fills the screen already.
             if model.recording.isActive, router.selection != .recording {
-                RecordingStrip { router.selection = .recording }
+                RecordingStrip(router: router)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
             interruptionBanner
@@ -277,7 +277,7 @@ struct ContentView: View {
             case .demoData:
                 DemoDataSettingsView()
             case .recording, .none:
-                RecordingView(showReadiness: { router.selection = .readiness })
+                RecordingView(router: router)
         }
     }
 }

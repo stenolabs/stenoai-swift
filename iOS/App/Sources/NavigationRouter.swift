@@ -9,7 +9,12 @@ import StenoDomain
 @MainActor
 @Observable
 final class NavigationRouter {
-    var selection: SidebarItem? = .home
+    var selection: SidebarItem? = .home {
+        didSet {
+            if oldValue != selection { selectionRevision += 1 }
+        }
+    }
+    private(set) var selectionRevision: UInt64 = 0
     var isInspectorPresented = false
     var meetingActionAlert: MeetingActionAlert?
     private(set) var transcriptSearchFocusRequest: UInt64 = 0
