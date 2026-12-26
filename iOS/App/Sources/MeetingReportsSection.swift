@@ -417,6 +417,8 @@ struct MeetingReportsSection: View {
                 preferences.endpoint = endpointID.flatMap { selectedID in
                     textModels.endpoints.first { $0.id == selectedID }?.snapshot
                 }
+                // Chat, meeting briefs and the next meeting use it as well.
+                textModels.selectedEndpointID = endpointID
             }
         )
     }
@@ -692,6 +694,7 @@ struct MeetingReportsSection: View {
                     return
                 }
                 presentation.accepted(job: job)
+                preferences.selectedRunID = nil
             } catch {
                 guard identity.accepts(request.source.token, currentValue: meetingID) else {
                     return
@@ -816,7 +819,8 @@ struct MeetingReportsSection: View {
             if preferences.meetingID == meetingID,
                preferences.selectedRunID == previousSelection,
                presentation.selectedRunID != previousSelection {
-                preferences.selectedRunID = presentation.selectedRunID
+                // Changed by a new report, not by the user.
+                preferences.selectedRunID = nil
             }
             if presentation.consumePreflightRefreshRequest() {
                 await loadPreflight()

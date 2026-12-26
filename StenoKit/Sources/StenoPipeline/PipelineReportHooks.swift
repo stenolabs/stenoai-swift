@@ -45,12 +45,24 @@ enum AutomaticReport {
         guard finalRun.kind == .finalASR else { return }
         let meeting = try library.loadMeeting(finalRun.meetingID, transaction: transaction)
         // A recording that is being continued gets another final run.
-        guard meeting.status != .recording, let templateID = templateFor(meeting) else {
-            return
-        }
+        guard meeting.status != .recording else { return }
+        let templateID = templateFor(meeting)
         let jobs = try jobStore.list(transaction: transaction)
         let newID = reportID(for: finalRun)
         guard !jobs.contains(where: { $0.id == newID }) else { return }
+
+        // An earlier run's report that still waits, or waits for another
+        // attempt, would now describe this run's transcript. It goes even if
+        // this run gets no report of its own.
+        let earlierIDs = Set(jobs.filter {
+            $0.kind == .finalASR && $0.meetingID == finalRun.meetingID
+        }.map { reportID(for: $0) })
+        let outdated = jobs.filter {
+            earlierIDs.contains($0.id)
+                && ($0.status == .queued
+                    || $0.failureReason == .textModelLimitedInBackground)
+        }
+        guard templateID != nil || !outdated.isEmpty else { return }
 
         // A result that waits behind a correction, or was set aside because
         // tracks were added, is not what the user sees.
@@ -66,16 +78,10 @@ enum AutomaticReport {
               ) == StablePipelineIdentifiers.runID(for: finalRun)
         else { return }
 
-        // An earlier run's report that still waits, or waits for another
-        // attempt, would now describe the same transcript as this one.
-        let earlierIDs = Set(jobs.filter {
-            $0.kind == .finalASR && $0.meetingID == finalRun.meetingID
-        }.map { reportID(for: $0) })
-        for job in jobs where earlierIDs.contains(job.id)
-            && (job.status == .queued
-                || job.failureReason == .textModelLimitedInBackground) {
+        for job in outdated {
             _ = try jobStore.transition(job.id, to: .cancelled, transaction: transaction)
         }
+        guard let templateID else { return }
         _ = try jobStore.ensureEnqueued(
             Job(
                 id: newID,

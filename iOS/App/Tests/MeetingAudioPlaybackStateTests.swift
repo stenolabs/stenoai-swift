@@ -21,6 +21,27 @@ struct MeetingAudioPlaybackStateTests {
         state.leave(app: fixture.app)
     }
 
+    @Test("a transcript time leads to the continued recording that contains it")
+    func meetingTimeFindsTrack() async throws {
+        let fixture = try await PlaybackStateFixture.make(firstDuration: 60)
+        defer { fixture.remove() }
+        let continued = try fixture.writeAsset(
+            duration: 30,
+            provenanceKey: RecordedTrackProvenanceKey.make(
+                meetingID: fixture.meeting.id, kind: .micTrack, sequence: 2
+            ),
+            fileName: "continued.caf"
+        )
+        let state = MeetingAudioPlaybackState()
+        await state.load(app: fixture.app, meetingID: fixture.meeting.id)
+
+        #expect(state.sources.map(\.id) == [fixture.asset.id, continued.id])
+        #expect(state.source(at: 5)?.id == fixture.asset.id)
+        #expect(state.source(at: 65)?.id == continued.id)
+        #expect(state.offset(of: try #require(state.sources.last)) == 60)
+        state.leave(app: fixture.app)
+    }
+
     @Test("leaving the meeting discards a delayed load and stale button request")
     func leaveInvalidatesPendingWork() async throws {
         let fixture = try await PlaybackStateFixture.make()
@@ -60,14 +81,14 @@ private struct PlaybackStateFixture {
     let meeting: Meeting
     let asset: MediaAsset
 
-    static func make() async throws -> Self {
+    static func make(firstDuration: TimeInterval = 1) async throws -> Self {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("Steno-PlaybackStateTests-\(UUID().uuidString)")
         let libraryRoot = root.appendingPathComponent("Library")
         let library = try Library.open(at: libraryRoot)
         let meeting = try await library.createMeeting(title: "Synthetic playback", status: .ready)
         let asset = MediaAsset(
             meetingID: meeting.id, kind: .micTrack, sampleRate: 16_000,
-            duration: 1, provenanceKey: "synthetic-state-fixture", fileName: "audio.caf"
+            duration: firstDuration, provenanceKey: "synthetic-state-fixture", fileName: "audio.caf"
         )
         // State loading validates registration and paths, not audio decoding.
         try Data("synthetic placeholder".utf8).write(to: library.layout.mediaFile(meeting.id, fileName: asset.fileName))
@@ -83,6 +104,19 @@ private struct PlaybackStateFixture {
         )
         await app.bootstrap()
         return Self(root: root, app: app, meeting: meeting, asset: asset)
+    }
+
+    func writeAsset(
+        duration: TimeInterval, provenanceKey: String, fileName: String
+    ) throws -> MediaAsset {
+        let asset = MediaAsset(
+            meetingID: meeting.id, kind: .micTrack, sampleRate: 16_000,
+            duration: duration, provenanceKey: provenanceKey, fileName: fileName
+        )
+        let layout = LibraryLayout(root: root.appendingPathComponent("Library"))
+        try Data("synthetic placeholder".utf8).write(to: layout.mediaFile(meeting.id, fileName: fileName))
+        try JSONEncoder().encode(asset).write(to: layout.mediaMetadata(meeting.id, assetID: asset.id))
+        return asset
     }
 
     func remove() { try? FileManager.default.removeItem(at: root) }

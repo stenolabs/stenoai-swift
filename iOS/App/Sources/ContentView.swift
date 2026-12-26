@@ -17,6 +17,9 @@ struct ContentView: View {
     @State private var homePath: [SidebarItem] = []
     @State private var libraryPath: [SidebarItem] = []
     @State private var chatPath: [SidebarItem] = []
+    @State private var chatDraft = ""
+    /// The layout kept while `router.holdsLayout` is set.
+    @State private var heldLayoutIsCompact: Bool?
 
     /// Each window starts on Home with an explicit matching sidebar selection.
     @State private var router = NavigationRouter()
@@ -25,6 +28,8 @@ struct ContentView: View {
     /// the sidebar collapses (a compact rotation, a manual swipe) it has no
     /// other way back without this binding.
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
+
+    private var isCompact: Bool { heldLayoutIsCompact ?? (sizeClass == .compact) }
 
     var body: some View {
         @Bindable var router = router
@@ -36,6 +41,7 @@ struct ContentView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
             interruptionBanner
+            involuntaryStopBanner
             startupBanners
             trashUndoBanner
             adaptiveRoot
@@ -78,16 +84,22 @@ struct ContentView: View {
             router.reconcileSelectedMeeting(removedMeetingIDs: removedMeetingIDs)
             pruneRemovedMeetingsFromCompactPaths(removedMeetingIDs)
         }
+        .onChange(of: router.holdsLayout) { _, holds in
+            heldLayoutIsCompact = holds ? isCompact : nil
+        }
+        .onChange(of: isCompact) { _, isCompact in
+            if isCompact { showSelectionInCompactLayout() }
+        }
         .onChange(of: router.selection) { _, newSelection in
-            guard sizeClass == .compact else { return }
+            guard isCompact else { return }
             syncCompactNavigation(to: newSelection)
         }
         .onChange(of: homePath) { _, path in
-            guard sizeClass == .compact, router.compactTab == .home else { return }
+            guard isCompact, router.compactTab == .home else { return }
             router.selection = path.last ?? .home
         }
         .onChange(of: libraryPath) { _, path in
-            guard sizeClass == .compact, router.compactTab == .library else { return }
+            guard isCompact, router.compactTab == .library else { return }
             if let last = path.last {
                 router.selection = last
             } else if case .meeting = router.selection {
@@ -97,18 +109,20 @@ struct ContentView: View {
             }
         }
         .onChange(of: chatPath) { _, path in
-            guard sizeClass == .compact, router.compactTab == .chat else { return }
+            guard isCompact, router.compactTab == .chat else { return }
             router.selection = path.last ?? .chat
         }
         .onChange(of: router.compactTab) { _, tab in
-            guard sizeClass == .compact else { return }
+            guard isCompact else { return }
             switch tab {
             case .home:
                 router.selection = homePath.last ?? .home
             case .library:
                 if let last = libraryPath.last {
                     router.selection = last
-                } else if router.selection == .recording {
+                } else if let selection = router.selection,
+                          selection == .recording || homePath.contains(selection) {
+                    // The list is showing. What the other tab has open is not.
                     router.selection = .home
                 }
             case .chat:
@@ -145,7 +159,7 @@ struct ContentView: View {
     }
 
     private var isShowingRecordingScreen: Bool {
-        if sizeClass == .compact {
+        if isCompact {
             switch router.compactTab {
             case .home: return homePath.last == .recording
             case .library: return libraryPath.last == .recording
@@ -157,7 +171,7 @@ struct ContentView: View {
 
     @ViewBuilder
     private var adaptiveRoot: some View {
-        if sizeClass == .compact {
+        if isCompact {
             compactTabView
         } else {
             splitView
@@ -190,13 +204,15 @@ struct ContentView: View {
 
             Tab("Library", systemImage: "folder", value: CompactTab.library) {
                 NavigationStack(path: $libraryPath) {
-                    MeetingSidebarView(
-                        selection: $router.selection,
-                        router: router,
-                        revealRequest: sidebarRevealEvents.pending,
-                        onRevealApplied: completeSidebarReveal,
-                        isCompactLibrary: true
-                    )
+                    compactStartupOrContent {
+                        MeetingSidebarView(
+                            selection: $router.selection,
+                            router: router,
+                            revealRequest: sidebarRevealEvents.pending,
+                            onRevealApplied: completeSidebarReveal,
+                            isCompactLibrary: true
+                        )
+                    }
                     .navigationDestination(for: SidebarItem.self) { item in
                         compactDestination(for: item)
                     }
@@ -206,7 +222,7 @@ struct ContentView: View {
             Tab("Chat", systemImage: "bubble.left.and.bubble.right", value: CompactTab.chat) {
                 NavigationStack(path: $chatPath) {
                     compactStartupOrContent {
-                        LibraryChatView()
+                        LibraryChatView(draft: $chatDraft)
                             .toolbar {
                                 ToolbarItem(placement: .topBarLeading) {
                                     Button {
@@ -269,7 +285,7 @@ struct ContentView: View {
         case .demoData:
             DemoDataSettingsView()
         case .chat:
-            LibraryChatView()
+            LibraryChatView(draft: $chatDraft)
         case .home:
             HomeView(router: router)
         }
@@ -293,12 +309,12 @@ struct ContentView: View {
         case .meeting:
             switch router.compactTab {
             case .home:
-                if homePath.last != selection { homePath.append(selection) }
+                push(selection, onto: &homePath)
             case .library:
-                if libraryPath.last != selection { libraryPath.append(selection) }
+                push(selection, onto: &libraryPath)
             case .chat:
                 router.compactTab = .library
-                if libraryPath.last != selection { libraryPath.append(selection) }
+                push(selection, onto: &libraryPath)
             }
         case .recording:
             switch router.compactTab {
@@ -311,6 +327,28 @@ struct ContentView: View {
             }
         case .readiness, .languageModels, .transcriptionModels, .demoData:
             break
+        }
+    }
+
+    private func push(_ meeting: SidebarItem, onto path: inout [SidebarItem]) {
+        // The meeting takes the place of the recording it came from.
+        if path.last == .recording, !model.recording.isActive { path.removeLast() }
+        if path.last != meeting { path.append(meeting) }
+    }
+
+    /// The tabs keep their own paths, which know nothing of what was opened in
+    /// the columns.
+    private func showSelectionInCompactLayout() {
+        switch router.selection {
+        case .meeting, .recording:
+            if router.compactTab == .chat { router.compactTab = .home }
+            let path = router.selection.map { [$0] } ?? []
+            if router.compactTab == .home { homePath = path } else { libraryPath = path }
+        case .home, .none:
+            router.compactTab = .home
+            homePath.removeAll()
+        case .chat, .readiness, .languageModels, .transcriptionModels, .demoData:
+            syncCompactNavigation(to: router.selection)
         }
     }
 
@@ -352,6 +390,31 @@ struct ContentView: View {
         }
     }
 
+    /// Without this the reason would only be on the recording screen, which a
+    /// new recording clears.
+    @ViewBuilder
+    private var involuntaryStopBanner: some View {
+        if let reason = model.recording.involuntaryStop,
+           !model.recording.isActive,
+           !model.canContinueInterruptedRecording,
+           !isShowingRecordingScreen {
+            HStack(spacing: 12) {
+                Label(
+                    RecordingPresentation.involuntaryStopText(reason),
+                    systemImage: "exclamationmark.triangle.fill"
+                )
+                .foregroundStyle(.orange)
+                Spacer(minLength: 0)
+                Button("Dismiss", systemImage: "xmark") { model.recording.dismissInvoluntaryStop() }
+                    .labelStyle(.iconOnly)
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+            .font(.callout)
+            .padding(.horizontal)
+            .background(.bar)
+        }
+    }
+
     @ViewBuilder
     private var trashUndoBanner: some View {
         if let receipt = model.pendingTrashUndo, receipt.id != dismissedUndoID {
@@ -384,6 +447,8 @@ struct ContentView: View {
         ) else {
             return
         }
+        // Only the library list can reveal it, and tabs are built on demand.
+        if isCompact { router.compactTab = .library }
         sidebarRevealEvents.request(meetingID)
     }
 
@@ -401,7 +466,7 @@ struct ContentView: View {
         guard selection == .meeting(request.meetingID),
               sidebarRevealEvents.consume(request)
         else { return }
-        router.selection = sizeClass == .compact
+        router.selection = isCompact
             ? MeetingTransferNavigation.compactSelection(for: request.meetingID)
             : MeetingTransferNavigation.splitSelection(for: request.meetingID)
     }
@@ -490,7 +555,7 @@ struct ContentView: View {
     private var selectedDetail: some View {
         switch router.selection?.detailRoute {
             case .chat:
-                LibraryChatView()
+                LibraryChatView(draft: $chatDraft)
             case .home:
                 HomeView(router: router)
             case .meeting(let id):
@@ -498,7 +563,7 @@ struct ContentView: View {
                     MeetingDetailView(
                         meetingID: id,
                         router: router,
-                        showAudioReadiness: { router.selection = .readiness }
+                        showAudioReadiness: { router.openSettings(.audioReadiness) }
                     )
                 } else {
                     ContentUnavailableView(

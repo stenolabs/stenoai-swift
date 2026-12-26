@@ -247,7 +247,7 @@ struct RecordingView: View {
             // never "some samples went missing" but always "the run is over".
             if let reason = model.involuntaryStop {
                 return StatusMessage(
-                    text: involuntaryStopText(reason),
+                    text: RecordingPresentation.involuntaryStopText(reason),
                     symbol: "exclamationmark.triangle.fill",
                     tint: .red
                 )
@@ -276,21 +276,6 @@ struct RecordingView: View {
                 )
             }
             return nil
-        }
-    }
-
-    private func involuntaryStopText(_ reason: RecordingStopReason) -> String {
-        switch reason {
-        case .requested:
-            String(localized: "Recording ended.")
-        case .lowDiskSpace:
-            String(localized: "Recording stopped: the device ran out of space. Everything up to that point is saved.")
-        case .writerFailure:
-            String(localized: "Recording stopped: the audio file could not be written. Everything up to that point is saved.")
-        case .ringBufferOverflow:
-            String(localized: "Recording stopped: audio arrived faster than it could be written. Everything up to that point is saved.")
-        case .diskSpaceMonitoringFailure:
-            String(localized: "Recording stopped: free disk space could not be checked for 30 seconds. Everything up to that point is saved.")
         }
     }
 
@@ -496,6 +481,21 @@ struct RecordingView: View {
 }
 
 enum RecordingPresentation {
+    static func involuntaryStopText(_ reason: RecordingStopReason) -> String {
+        switch reason {
+        case .requested:
+            String(localized: "Recording ended.")
+        case .lowDiskSpace:
+            String(localized: "Recording stopped: the device ran out of space. Everything up to that point is saved.")
+        case .writerFailure:
+            String(localized: "Recording stopped: the audio file could not be written. Everything up to that point is saved.")
+        case .ringBufferOverflow:
+            String(localized: "Recording stopped: audio arrived faster than it could be written. Everything up to that point is saved.")
+        case .diskSpaceMonitoringFailure:
+            String(localized: "Recording stopped: free disk space could not be checked for 30 seconds. Everything up to that point is saved.")
+        }
+    }
+
     static func emptyStateText(
         isRecording: Bool,
         hasTranscriptionFailure: Bool

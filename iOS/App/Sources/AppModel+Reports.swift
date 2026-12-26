@@ -1,6 +1,7 @@
 import Foundation
 import StenoDomain
 import StenoPipeline
+import UIKit
 
 enum AppModelReportError: LocalizedError {
     case runtimeUnavailable
@@ -84,7 +85,8 @@ extension AppModel {
     /// The system may refuse the on-device model while Steno is in the
     /// background. Such minutes get another attempt once it is in front.
     func retryMinutesLimitedInBackground() async {
-        guard let runtime,
+        guard UIApplication.shared.applicationState != .background,
+              let runtime,
               let retried = try? await LimitedReportRetrier.requeue(jobStore: runtime.jobStore),
               !retried.isEmpty
         else { return }

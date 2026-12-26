@@ -39,6 +39,7 @@ struct MeetingReportPreferences {
     /// Nil until the user picks one. The default applies until then.
     var format: MeetingReportFormat?
     var endpoint: TextModelEndpointSnapshot?
+    /// The version the user picked. Nil shows the latest one.
     var selectedRunID: RunID?
 
     mutating func selectMeeting(
@@ -177,7 +178,11 @@ struct MeetingReportsPresentation: Equatable {
     ) {
         let isInitialSnapshot = !hasReconciledSnapshot
         hasReconciledSnapshot = true
-        if hasSnapshotFailure {
+        // A report that arrived since then answers the failure before it.
+        if hasSnapshotFailure
+            || (!isInitialSnapshot && newReports.contains { report in
+                !reports.contains { $0.runID == report.runID }
+            }) {
             errorMessage = nil
             hasSnapshotFailure = false
         }

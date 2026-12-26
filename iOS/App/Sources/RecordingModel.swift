@@ -204,7 +204,11 @@ final class RecordingModel {
         }
     }
 
-    var canStop: Bool { state == .recording && stopTask == nil }
+    /// Also while the recording is still starting. Only the system's
+    /// microphone prompt has to be answered first.
+    var canStop: Bool { isActive && stopTask == nil && !isAskingForMicrophone }
+
+    private var isCapturing: Bool { state == .recording && stopTask == nil }
 
     // MARK: - Lifecycle
 
@@ -256,6 +260,13 @@ final class RecordingModel {
         guard !isActive else { return }
         continuation = nil
         if case .interrupted = state { state = .idle }
+        stopNotifier.withdraw()
+    }
+
+    /// The user has read why the last recording ended by itself.
+    func dismissInvoluntaryStop() {
+        guard !isActive else { return }
+        involuntaryStop = nil
         stopNotifier.withdraw()
     }
 
@@ -438,7 +449,7 @@ final class RecordingModel {
                 return
             }
             let annotations = await notesSessions.session(for: meeting.id)
-            if canStop, self.session === session {
+            if isCapturing, self.session === session {
                 notesSession = annotations
             }
         } catch {
@@ -851,7 +862,7 @@ final class RecordingModel {
     }
 
     private func isMonitoring(_ session: RecordingSession) -> Bool {
-        !Task.isCancelled && canStop && self.session === session
+        !Task.isCancelled && isCapturing && self.session === session
     }
 
     /// Die Sitzung hat von sich aus aufgehoert. Denselben Weg nehmen wie ein

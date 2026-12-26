@@ -1,6 +1,7 @@
 import Observation
 import StenoDomain
 import StenoLibrary
+import StenoPipeline
 import SwiftUI
 
 /// Rendering has no lifecycle effects; the meeting detail owns the state lifetime.
@@ -141,7 +142,8 @@ struct MeetingAudioPlaybackBar: View {
                             .controlSize(.small)
                         }
                     }
-                } else if state.isLoading {
+                }
+                if state.isLoading {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
                         Text("Original recording")
@@ -149,7 +151,8 @@ struct MeetingAudioPlaybackBar: View {
                             .foregroundStyle(.secondary)
                         Spacer(minLength: 0)
                     }
-                } else if let selectedSource = state.selectedSource ?? state.sources.first {
+                } else if state.loadError == nil,
+                          let selectedSource = state.selectedSource ?? state.sources.first {
                     playerControls(for: selectedSource)
                 }
 
@@ -177,10 +180,9 @@ struct MeetingAudioPlaybackBar: View {
                 Button {
                     let request = state.generation
                     Task {
-                        if state.selectedID != source.id {
-                            state.select(source.id, app: app)
-                        }
-                        await state.toggle(source, app: app, request: request)
+                        guard state.generation == request else { return }
+                        state.select(source.id, app: app)
+                        await state.toggle(source, app: app, request: state.generation)
                     }
                 } label: {
                     Label(
@@ -286,7 +288,7 @@ struct MeetingAudioPlaybackBar: View {
         if abs(rate - Float(Int(rate))) < 0.01 {
             return "\(Int(rate))×"
         }
-        return String(format: "%.2g×", rate)
+        return rate.formatted(.number.precision(.fractionLength(0...2))) + "×"
     }
 
     private func sourceLabel(for source: MeetingAudioSource) -> String {
@@ -310,6 +312,8 @@ struct MeetingAudioPlaybackBar: View {
 final class MeetingAudioPlaybackState {
     private(set) var sources: [MeetingAudioSource] = []
     private var sourceURLs: [MediaAssetID: URL] = [:]
+    /// Where each track begins in meeting time, see `AppendedTimeline`.
+    private var offsets: [MediaAssetID: TimeInterval] = [:]
     private(set) var selectedID: MediaAssetID?
     private(set) var loadError: String?
     private(set) var isLoading = false
@@ -341,6 +345,25 @@ final class MeetingAudioPlaybackState {
         return value.isFinite ? min(max(0, value), duration(app: app)) : 0
     }
 
+    /// The playback position in the time the transcript uses.
+    func meetingTime(app: AppModel) -> TimeInterval {
+        app.audioPlayback.currentTime + (selectedID.flatMap { offsets[$0] } ?? 0)
+    }
+
+    /// The track that contains `time`, preferably the selected one.
+    func source(at time: TimeInterval) -> MeetingAudioSource? {
+        let contains = { (source: MeetingAudioSource) in
+            let start = self.offset(of: source)
+            return start <= time && time < start + source.asset.duration
+        }
+        if let selectedSource, contains(selectedSource) { return selectedSource }
+        return sources.first(where: contains) ?? selectedSource ?? sources.first
+    }
+
+    func offset(of source: MeetingAudioSource) -> TimeInterval {
+        offsets[source.id] ?? 0
+    }
+
     func select(_ id: MediaAssetID?, app: AppModel) {
         guard selectedID != id else { return }
         generation &+= 1
@@ -356,6 +379,7 @@ final class MeetingAudioPlaybackState {
         meetingID = nil
         sources = []
         sourceURLs = [:]
+        offsets = [:]
         selectedID = nil
         loadError = nil
         isLoading = false
@@ -381,7 +405,11 @@ final class MeetingAudioPlaybackState {
                 ($0.id, try $0.validatedURL())
             })
             sourceURLs = urls
-            sources = loaded
+            offsets = AppendedTimeline.offsets(for: loaded.map(\.asset))
+            // Continued recordings in the order they were made.
+            sources = loaded.enumerated().sorted {
+                (offset(of: $0.element), $0.offset) < (offset(of: $1.element), $1.offset)
+            }.map(\.element)
             if loaded.count == 1 { selectedID = loaded[0].id }
         } catch {
             guard !Task.isCancelled, generation == request,
@@ -407,22 +435,15 @@ final class MeetingAudioPlaybackState {
 
     func seekAndPlay(to time: TimeInterval, app: AppModel) async {
         guard !app.recording.isActive, !app.libraryActionIsInFlight else { return }
-        let source: MeetingAudioSource
-        if let existing = selectedSource {
-            source = existing
-        } else if let first = sources.first {
-            select(first.id, app: app)
-            source = first
-        } else {
-            return
-        }
+        guard let source = source(at: time) else { return }
+        select(source.id, app: app)
         let request = generation
         do {
             let url = try source.validatedURL()
             guard generation == request, !Task.isCancelled else { return }
             sourceURLs[source.id] = url
             loadError = nil
-            await app.audioPlayback.play(url: url, at: time)
+            await app.audioPlayback.play(url: url, at: max(0, time - offset(of: source)))
         } catch {
             stopCurrentSource(app: app)
             loadError = String(localized: "The saved audio could not be opened.")

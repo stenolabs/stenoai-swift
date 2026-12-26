@@ -295,6 +295,7 @@ struct HomeView: View {
         Task {
             defer { isStartingRecording = false }
             let accepted = await app.startRecording()
+            await app.reloadMeetings()
             guard router.selectionRevision == revision else { return }
             if accepted {
                 // The recording screen owns capture status and microphone recovery.

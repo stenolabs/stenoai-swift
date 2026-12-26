@@ -81,7 +81,7 @@ enum ReportTemplateChoice {
     static func defaultID(in catalog: TemplateCatalog, pinned: String? = nil) -> String {
         [pinned, catalog.defaultTemplateID]
             .compactMap { $0 }
-            .first { catalog.resolve(id: $0) != nil } ?? Template.basicSummary.id
+            .first { $0 == Template.basicSummary.id || catalog.resolve(id: $0) != nil } ?? Template.basicSummary.id
     }
 
     /// Choosing the short summary clears the default. The catalog accepts only

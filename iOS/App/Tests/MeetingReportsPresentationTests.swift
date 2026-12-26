@@ -87,6 +87,17 @@ struct MeetingReportsPresentationTests {
         #expect(state.canBeginGeneration)
     }
 
+    @Test("a report that arrives replaces the error of the attempt before it")
+    func arrivingReportErasesError() {
+        var state = MeetingReportsPresentation()
+        state.reconcile(reports: [], jobs: [])
+        state.actionFailed("MODEL_FAILED")
+
+        state.reconcile(reports: [report("new", at: 1)], jobs: [])
+
+        #expect(state.errorMessage == nil)
+    }
+
     @Test("a later snapshot does not erase an action error")
     func snapshotDoesNotEraseActionError() {
         var state = MeetingReportsPresentation()

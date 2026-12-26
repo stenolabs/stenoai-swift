@@ -12,7 +12,8 @@ struct LibraryChatView: View {
     @State private var session = LibraryChatSession(title: "Chat")
     @State private var savedSession: LibraryChatSession?
     @State private var sessions: [LibraryChatSession] = []
-    @State private var draft = ""
+    /// Kept by the window, so that changing its layout does not lose it.
+    @Binding var draft: String
     @State private var consent = ExternalSendConsent()
     @State private var notice: LocalizedExternalModelNotice?
     @State private var isPreparing = false
@@ -198,7 +199,8 @@ struct LibraryChatView: View {
                             }
                         }
                         .buttonStyle(.plain)
-                        .disabled(isBusy)
+                        // Sending one would replace what the user has typed.
+                        .disabled(isBusy || !draft.isEmpty)
                     }
                 }
                 .frame(maxWidth: 460)

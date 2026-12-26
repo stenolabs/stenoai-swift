@@ -11,8 +11,8 @@ struct StenoCommandStateTests {
         _ = StenoCommandActions(model: AppModel())
     }
 
-    @Test("stop and marker require a started recording")
-    func stopAndMarkerRequireStartedRecording() {
+    @Test("stop is available while a recording starts, the marker is not")
+    func stopIsAvailableWhilePreparing() {
         let preparing = StenoCommandState(
             libraryReady: true,
             recordingState: .preparing,
@@ -29,7 +29,7 @@ struct StenoCommandStateTests {
         )
 
         #expect(preparing.canStartRecording == false)
-        #expect(!preparing.canStopRecording)
+        #expect(preparing.canStopRecording)
         #expect(!preparing.canMark)
         #expect(recording.canStopRecording)
         #expect(recording.canMark)

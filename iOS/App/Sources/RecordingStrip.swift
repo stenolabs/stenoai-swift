@@ -115,7 +115,7 @@ struct RecordingStrip: View {
             verticalAlignment: .leading
         ) {
             backButton
-            if app.recording.state == .recording {
+            if app.recording.isActive {
                 stopButton
             }
         }

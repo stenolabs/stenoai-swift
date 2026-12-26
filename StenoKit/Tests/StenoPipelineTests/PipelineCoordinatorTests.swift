@@ -1580,6 +1580,33 @@ struct PipelineCoordinatorTests {
         }
     }
 
+    @Test("a job cancelled while the coordinator stops does not run again")
+    func cancelWhileStopping() async throws {
+        try await withTemporaryDirectory { root in
+            let fixture = try await makePipelineFixture(at: root)
+            let provider = FakeTranscriptionProvider(behavior: .block)
+            let coordinator = PipelineCoordinator(
+                library: fixture.library,
+                jobStore: fixture.jobStore,
+                providers: providers(using: provider),
+                diarizationProvider: FakeDiarizationProvider(behavior: .succeed),
+                locale: Locale(identifier: "de-DE")
+            )
+            await coordinator.start()
+            try await eventually { await provider.callCount() == 1 }
+
+            async let stopping: Void = coordinator.stop()
+            try await coordinator.cancel(jobID: fixture.job.id)
+            await stopping
+
+            #expect(try await fixture.jobStore.load(fixture.job.id).status == .cancelled)
+            await coordinator.start()
+            try await coordinator.waitUntilIdle()
+            await coordinator.stop()
+            #expect(await provider.callCount() == 1)
+        }
+    }
+
     @Test("a provider error fails the job and preserves the current revision")
     func providerFailurePreservesCurrentRevision() async throws {
         try await withTemporaryDirectory { root in

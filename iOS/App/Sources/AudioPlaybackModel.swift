@@ -71,7 +71,7 @@ final class AudioPlaybackModel {
         self.makeBackend = makeBackend
     }
 
-    func togglePlayback(url: URL) async {
+    func togglePlayback(url: URL, startingAt startTime: TimeInterval? = nil) async {
         guard !isBusy else { return }
         if sourceURL == url, isPlaying {
             generation &+= 1
@@ -144,6 +144,7 @@ final class AudioPlaybackModel {
                 self.finish(error: error)
             }
             backend?.playbackRate = playbackRate
+            if let startTime { seek(to: startTime) }
             guard backend?.play() == true else { throw PlaybackFailure.cannotPlay }
             isPlaying = true
             timer = Task { [weak self] in
@@ -192,10 +193,7 @@ final class AudioPlaybackModel {
             seek(to: time)
             return
         }
-        await togglePlayback(url: url)
-        if sourceURL == url, isPlaying {
-            seek(to: time)
-        }
+        await togglePlayback(url: url, startingAt: time)
     }
 
     func stop() {

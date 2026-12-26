@@ -28,7 +28,8 @@ struct StenoCommandState {
         self.libraryReady = libraryReady
         self.recordingState = recordingState
         self.recordingReadyForNewRecording = recordingReadyForNewRecording
-        self.canStopRecording = canStopRecording ?? (recordingState == .recording)
+        self.canStopRecording = canStopRecording
+            ?? (recordingState == .recording || recordingState == .preparing)
         self.canEditAnnotations = canEditAnnotations
         self.hasSelectedMeeting = hasSelectedMeeting
         self.transcriptSearchIsAvailable = transcriptSearchIsAvailable

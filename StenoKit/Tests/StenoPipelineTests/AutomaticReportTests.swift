@@ -216,6 +216,32 @@ struct AutomaticReportTests {
         }
     }
 
+    @Test("a later final run withdraws an outdated report even without one of its own")
+    func laterRunWithoutReportWithdrawsRefusedReport() async throws {
+        try await withTemporaryDirectory { root in
+            let fixture = try await makePipelineFixture(at: root)
+            let limited = makeCoordinator(
+                fixture,
+                hooks: automatic,
+                model: ReportModel(error: .limitedInBackground)
+            )
+            await limited.start()
+            try await limited.waitUntilIdle()
+            await limited.stop()
+            #expect(try await reportJobs(fixture).map(\.status) == [.failed])
+
+            try await fixture.jobStore.enqueue(
+                Job(kind: .finalASR, meetingID: fixture.meeting.id)
+            )
+            let resumed = makeCoordinator(fixture, hooks: .disabled)
+            await resumed.start()
+            try await resumed.waitUntilIdle()
+            await resumed.stop()
+
+            #expect(try await reportJobs(fixture).map(\.status) == [.cancelled])
+        }
+    }
+
     @Test("minutes refused in the background are tried again on request")
     func retriesLimitedReport() async throws {
         try await withTemporaryDirectory { root in

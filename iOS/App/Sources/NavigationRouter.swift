@@ -27,6 +27,9 @@ final class NavigationRouter {
     var settingsDestination: SettingsDestination?
     private(set) var selectionRevision: UInt64 = 0
     var isInspectorPresented = false
+    /// While set, the window keeps its layout when its width changes. Swapping
+    /// tabs for columns would discard what is being typed in a sheet.
+    var holdsLayout = false
     var isSidebarSearchPresented = false
     var meetingActionAlert: MeetingActionAlert?
     private(set) var transcriptSearchFocusRequest: UInt64 = 0

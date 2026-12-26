@@ -322,7 +322,7 @@ public actor PipelineCoordinator {
 
     public func cancel(jobID: JobID) async throws {
         while true {
-            if activeJobID == jobID {
+            if isExecuting(jobID) {
                 guard activePhase != .committing else {
                     throw PipelineError.cancellationTooLate(jobID)
                 }
@@ -330,14 +330,19 @@ public actor PipelineCoordinator {
                 activeTask?.cancel()
                 while true {
                     if let runtimeFailure { throw runtimeFailure }
-                    let status = try await jobStore.load(jobID).status
-                    guard status == .running else {
+                    // Read before the store is: the job may settle while this
+                    // waits, and then the loaded state is the older one.
+                    let wasExecuting = isExecuting(jobID)
+                    let current = try await jobStore.load(jobID)
+                    guard current.status == .running else {
                         cancellationRequests.remove(jobID)
-                        // stop() won and kept the job for the next start.
-                        if status == .queued { break }
+                        // stop() kept the job for the next start, or it failed
+                        // in a way that is tried again by itself.
+                        if current.status == .queued
+                            || current.failureReason == .textModelLimitedInBackground { break }
                         return
                     }
-                    guard activeJobID == jobID else {
+                    guard wasExecuting else {
                         let failure = PipelineError.persistenceFailure(
                             "Cancellation handling ended while job \(jobID) remained running."
                         )
@@ -352,7 +357,7 @@ public actor PipelineCoordinator {
                 // JobStore. Yield once so consumeQueue can publish its active
                 // phase, then make the cancellation decision from fresh state.
                 await Task.yield()
-                if activeJobID == jobID { continue }
+                if isExecuting(jobID) { continue }
                 return
             }
             do {
@@ -374,6 +379,12 @@ public actor PipelineCoordinator {
             }
             return
         }
+    }
+
+    /// Whether this coordinator holds the job, also before its work begins and
+    /// while `stop()` is putting it back into the queue.
+    private func isExecuting(_ jobID: JobID) -> Bool {
+        activeJobID == jobID || activeClaim?.job.id == jobID
     }
 
     public func waitUntilIdle() async throws {
@@ -1453,8 +1464,9 @@ public actor PipelineCoordinator {
             return
         }
         // Whatever the engine reports while the pipeline stops is a result of
-        // stopping. A real error comes back with the next attempt.
-        if stopping, !cancellationRequests.contains(job.id) {
+        // stopping. A real error comes back with the next attempt. A report
+        // from an external endpoint is not sent a second time unasked.
+        if stopping, !cancellationRequests.contains(job.id), job.textModelEndpointID == nil {
             await returnToQueue(job)
             return
         }
@@ -1513,6 +1525,9 @@ public actor PipelineCoordinator {
                 try runStore.removeTemporaryArtifacts(for: job, transaction: transaction)
             }
             _ = try await jobStore.transition(job.id, to: .queued)
+            // `cancel` finds the job queued and settles it. A request whose
+            // caller is gone must not affect the next attempt.
+            cancellationRequests.remove(job.id)
         } catch PipelineError.importedGenerationChanged {
             await cancelJobForGenerationChange(job)
         } catch {

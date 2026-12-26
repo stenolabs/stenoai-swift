@@ -137,7 +137,11 @@ struct MeetingDetailView: View {
         .onChange(of: canFocusTranscriptSearch ? meetingID : nil, initial: true) { _, availableMeetingID in
             router.updateTranscriptSearchHost(transcriptSearchHostID, meetingID: availableMeetingID)
         }
+        .onChange(of: isEditingInSheet) { _, isEditing in
+            router.holdsLayout = isEditing
+        }
         .onDisappear {
+            if isEditingInSheet { router.holdsLayout = false }
             router.updateTranscriptSearchHost(transcriptSearchHostID, meetingID: nil)
             audioPlaybackState.leave(app: app)
         }
@@ -153,6 +157,11 @@ struct MeetingDetailView: View {
                 router.showInspector()
             }
         }
+    }
+
+    /// Sheets whose content would be lost if this view were replaced.
+    private var isEditingInSheet: Bool {
+        correctionSession != nil || isShowingLanguageModels || showBrief
     }
 
     private struct AudioPlaybackLoadIdentity: Hashable {
@@ -588,7 +597,7 @@ struct MeetingDetailView: View {
                     let canSeekAudio = !audioPlaybackState.sources.isEmpty && !app.recording.isActive
                     let playbackActive = audioPlaybackState.isCurrentSource(app: app)
                         && (app.audioPlayback.isPlaying || app.audioPlayback.currentTime > 0)
-                    let playbackTime = app.audioPlayback.currentTime
+                    let playbackTime = audioPlaybackState.meetingTime(app: app)
                     ForEach(matches) { match in
                         let isActiveTurn = playbackActive
                             && match.turn.start <= playbackTime
@@ -850,12 +859,7 @@ struct MeetingDetailView: View {
             inspectorWasAlreadyPresented: inspectorWasAlreadyPresented
         )
         inspectorPresentation = presentation
-        // On compact-width iPhone the adaptive inspector rebuilds this
-        // navigation detail while it is appearing. Keep the draft readable
-        // there and let the visible inspector button open notes explicitly.
-        if shouldOpenInspector, sizeClass != .compact {
-            shouldPresentDraftInspector = true
-        }
+        if shouldOpenInspector { shouldPresentDraftInspector = true }
     }
 
     private func observeMeeting() async {
