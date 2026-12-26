@@ -83,6 +83,15 @@ public extension Library {
         )
     }
 
+    /// Finishes or drops an append that was cut off after its intent was saved.
+    package nonisolated func recoverRevisionAppend(
+        meetingID: MeetingID,
+        transaction: LibraryMutationTransaction
+    ) throws {
+        try transaction.validate(layout: layout)
+        try RevisionAppendRecovery.recover(layout: layout, meetingID: meetingID)
+    }
+
     /// Stores a revision without showing it. The result of a run is kept, but
     /// the current transcript and a waiting candidate stay what they are.
     package nonisolated func archiveRevision(

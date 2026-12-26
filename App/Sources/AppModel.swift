@@ -2760,12 +2760,23 @@ final class AppModel {
                 }
             }
             if shortRecordingDuration == nil, outputs.contains(where: { !$0.blocks.isEmpty }) {
-                let revision = TranscriptMapper.revision(
-                    from: outputs,
-                    meetingID: meetingID,
-                    origin: .liveProvisional
-                )
-                _ = try await runtime.library.appendRevision(revision)
+                do {
+                    try await ContinuedTranscript.store(
+                        TranscriptMapper.revision(
+                            from: outputs,
+                            meetingID: meetingID,
+                            origin: .liveProvisional
+                        ),
+                        in: runtime.library
+                    )
+                } catch {
+                    // The audio is safe and the final run brings the text, so
+                    // this must not count as a recording that failed to stop.
+                    report(verbatim: Self.message(
+                        "The live text could not be saved. The recording is kept and will still be transcribed.",
+                        error
+                    ))
+                }
             }
 
             selectedMeetingID = meetingID

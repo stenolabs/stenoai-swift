@@ -337,14 +337,16 @@ public enum MeetingReviewAssembler {
 /// der Lauf zaehlen, der genau diese Revision erzeugt hat, nie der
 /// juengste. Bei einer Herkunft ohne Diarisierungslauf oder bei
 /// widerspruechlichen Clusterverweisen innerhalb einer bearbeiteten
-/// Revision liefert sie nil - lieber nichts als das Falsche.
+/// Revision liefert sie nil - lieber nichts als das Falsche. Vorlaeufiger
+/// Text einer fortgesetzten Aufnahme behaelt die Cluster des bisherigen
+/// Transkripts und damit dessen bestaetigte Namen.
 func diarizationRunID(
     in revision: TranscriptRevision
 ) -> RunID? {
     switch revision.origin {
     case .finalRun(let runID):
         return runID
-    case .userEdit:
+    case .userEdit, .liveProvisional:
         let runIDs = revision.turns.compactMap { turn -> RunID? in
             guard let speaker = turn.speaker,
                   case .cluster(let runID, _) = speaker
@@ -355,7 +357,7 @@ func diarizationRunID(
               runIDs.allSatisfy({ $0 == first })
         else { return nil }
         return first
-    case .liveProvisional, .legacyImport, .meetingTransfer, .demo:
+    case .legacyImport, .meetingTransfer, .demo:
         return nil
     }
 }
