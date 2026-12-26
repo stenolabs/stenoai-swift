@@ -5,10 +5,33 @@ import StenoPipeline
 import SwiftUI
 
 /// The next question and the meetings it is about, kept when the view is
-/// rebuilt. A chat that is only open leaves no trace here.
+/// rebuilt and starts a new chat.
 struct LibraryChatDraft: Equatable {
     var text = ""
-    var scope: LibraryChatScope = .all
+    private var chosenScope: LibraryChatScope?
+    private var chatScope = LibraryChatScope.all
+
+    init() {}
+
+    mutating func choose(_ scope: LibraryChatScope) { chosenScope = scope }
+
+    /// Another chat is shown. Its scope counts only for text written in it.
+    mutating func show(chatWith scope: LibraryChatScope) {
+        chosenScope = nil
+        chatScope = scope
+    }
+
+    mutating func sent(in scope: LibraryChatScope) {
+        text = ""
+        show(chatWith: scope)
+    }
+
+    /// The scope a new chat goes on with, which is then the chosen one.
+    mutating func restoreScope() -> LibraryChatScope {
+        let scope = chosenScope ?? (text.isEmpty ? .all : chatScope)
+        chosenScope = scope
+        return scope
+    }
 }
 
 struct LibraryChatView: View {
@@ -104,14 +127,8 @@ struct LibraryChatView: View {
             storage = app.runtime.map { IOSChatSessionStore(layout: $0.library.layout) }
             session = LibraryChatSession(title: String(localized: "Chat"))
             savedSession = nil
-            // The meetings were chosen for the next question, written or not.
-            session.scope = draft.scope
+            session.scope = draft.restoreScope()
             reloadHistory()
-        }
-        .onChange(of: draft.text.isEmpty) { _, isEmpty in
-            // Text belongs to the chat it is written in. Once it is sent, the
-            // next chat starts with all meetings again.
-            draft.scope = isEmpty && savedSession != nil ? .all : session.scope
         }
         .onDisappear { cancel() }
         .onChange(of: scenePhase) { _, phase in
@@ -307,13 +324,13 @@ struct LibraryChatView: View {
 
     private func chooseScope(_ scope: LibraryChatScope) {
         session.scope = scope
-        draft.scope = scope
+        draft.choose(scope)
     }
 
     private func startNewChat() {
         session = LibraryChatSession(title: String(localized: "Chat"))
         savedSession = nil
-        draft.scope = .all
+        draft.show(chatWith: .all)
     }
 
     private var scopeTitle: String {
@@ -331,7 +348,7 @@ struct LibraryChatView: View {
                     Button(stored.title) {
                         session = stored
                         savedSession = stored
-                        draft.scope = draft.text.isEmpty ? .all : stored.scope
+                        draft.show(chatWith: stored.scope)
                         showHistory = false
                     }
                     .swipeActions {
@@ -420,7 +437,7 @@ struct LibraryChatView: View {
                 session.messages.append(LibraryChatMessage(role: .user, text: text))
                 if session.messages.count == 1 { session.title = String(text.prefix(60)) }
                 guard persist() else { session.messages.removeLast(); return }
-                draft.text = ""
+                draft.sent(in: scope)
                 service.ask(message: text, sources: sources)
             } catch is CancellationError {} catch {
                 errorMessage = String(localized: "The meeting content could not be prepared.")

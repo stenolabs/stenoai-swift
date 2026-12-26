@@ -116,7 +116,7 @@ public actor PipelineCoordinator {
     private var cancellationRequests: Set<JobID> = []
     private(set) var cancellationsInFlight = 0
     private var cancellationWaiters: [CheckedContinuation<Void, Never>] = []
-    private var stopping = false
+    private(set) var stopping = false
     private var activePhase: ActivePhase?
     private var runtimeFailure: PipelineError?
     /// Set while a final-ASR job's transcription stage fails with something
@@ -310,6 +310,7 @@ public actor PipelineCoordinator {
 
     public func stop() async {
         stopping = true
+        let stopped = queueTask
         queueTask?.cancel()
         activeTask?.cancel()
         _ = await activeTask?.result
@@ -327,7 +328,8 @@ public actor PipelineCoordinator {
         while cancellationsInFlight > 0 {
             await withCheckedContinuation { cancellationWaiters.append($0) }
         }
-        queueTask = nil
+        // Another stop() may have ended first and a new queue have started.
+        if queueTask == stopped { queueTask = nil }
     }
 
     public func cancel(jobID: JobID) async throws {
@@ -344,6 +346,7 @@ public actor PipelineCoordinator {
                 guard activePhase != .committing else {
                     throw PipelineError.cancellationTooLate(jobID)
                 }
+                let attempt = activeClaim?.job.attemptCount
                 cancellationRequests.insert(jobID)
                 activeTask?.cancel()
                 while true {
@@ -360,6 +363,9 @@ public actor PipelineCoordinator {
                             || current.failureReason == .textModelLimitedInBackground { break }
                         return
                     }
+                    // It ended and was claimed again meanwhile, for example by
+                    // an automatic retry: that attempt is cancelled as well.
+                    if let attempt, current.attemptCount != attempt { break }
                     guard wasExecuting else {
                         let failure = PipelineError.persistenceFailure(
                             "Cancellation handling ended while job \(jobID) remained running."

@@ -1618,6 +1618,7 @@ struct PipelineCoordinatorTests {
             try await eventually { await provider.callCount() == 1 }
 
             gate.arm()
+            defer { gate.pause.release() }
             let stopping = blockingTestTask { await coordinator.stop() }
             try await eventually { gate.pause.hasArrived }
             let cancelling = blockingTestTask {
@@ -1641,6 +1642,7 @@ struct PipelineCoordinatorTests {
             let gate = JobStoreGate(.afterExclusiveTransactionBeforeClaimScan)
             let coordinator = try cancellationCoordinator(fixture, provider, gate)
             gate.arm()
+            defer { gate.pause.release() }
             await coordinator.start()
             try await eventually { gate.pause.hasArrived }
 
@@ -1649,6 +1651,7 @@ struct PipelineCoordinatorTests {
             }
             try await eventually { await coordinator.cancellationsInFlight == 1 }
             let stopping = blockingTestTask { await coordinator.stop() }
+            try await eventually { await coordinator.stopping }
             gate.pause.release()
             try await stopping.value
             try await cancelling.value
