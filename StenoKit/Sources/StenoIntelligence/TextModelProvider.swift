@@ -119,6 +119,9 @@ public enum TextModelProviderError: Error, Equatable, LocalizedError, Sendable {
     /// gar keins. Einen solchen Abschnitt kleiner zu schneiden aendert nichts
     /// und kostet nur Zeit, deshalb teilt der ``TemplateRenderer`` hier nicht.
     case responseEmpty
+    /// The system limits the on-device model while the app is in the
+    /// background. The same request works once the app is in front again.
+    case limitedInBackground
 
     public var errorDescription: String? {
         switch self {
@@ -131,6 +134,8 @@ public enum TextModelProviderError: Error, Equatable, LocalizedError, Sendable {
                 + "content. Models with a thinking mode do this when that mode "
                 + "cannot be switched off over this API. Ollama servers have "
                 + "their own API type in Steno that can switch it off."
+        case .limitedInBackground:
+            "Apple Intelligence is limited while Steno is in the background."
         }
     }
 }
@@ -185,6 +190,12 @@ extension TextModelProviderError: TextModelDiagnosticProviding {
                 stage: "",
                 providerCode: "response_empty",
                 finishReason: "length"
+            )
+        case .limitedInBackground:
+            TextModelRunDiagnostic(
+                dialect: "",
+                stage: "",
+                providerCode: "limited_in_background"
             )
         }
     }

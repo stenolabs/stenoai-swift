@@ -104,11 +104,14 @@ public actor PipelineCoordinator {
     private let importedStateAction: ImportedPipelineStateAction
     private let mediaCleanupAction: PipelineMediaCleanupAction
     private let cancellationPersistenceAction: PipelineCancellationPersistenceAction
+    private let reportHooks: PipelineReportHooks
     private let taskExecutorPreference: (any TaskExecutor)?
 
     private var queueTask: Task<Void, Never>?
     private var activeTask: Task<Void, Error>?
     private var activeClaim: JobExecutionClaim?
+    /// The store may already call a job running that is not `activeClaim` yet.
+    private var isClaiming = false
     private var activeJobID: JobID?
     private var cancellationRequests: Set<JobID> = []
     private var stopping = false
@@ -141,7 +144,8 @@ public actor PipelineCoordinator {
             return FoundationModelsProvider()
         },
         locale: Locale,
-        pollInterval: Duration = .milliseconds(25)
+        pollInterval: Duration = .milliseconds(25),
+        reportHooks: PipelineReportHooks = .disabled
     ) {
         self.library = library
         self.jobStore = jobStore
@@ -153,6 +157,7 @@ public actor PipelineCoordinator {
         runStore = RunArtifactStore(layout: library.layout)
         templateResultStore = TemplateResultStore(layout: library.layout)
         self.pollInterval = pollInterval
+        self.reportHooks = reportHooks
         importedStateAction = { _ in }
         mediaCleanupAction = { _ in }
         cancellationPersistenceAction = { _ in }
@@ -224,6 +229,7 @@ public actor PipelineCoordinator {
         runStore = RunArtifactStore(layout: library.layout)
         templateResultStore = TemplateResultStore(layout: library.layout)
         self.pollInterval = pollInterval
+        reportHooks = .disabled
         importedStateAction = importedStateCheckpoint
         mediaCleanupAction = mediaCleanupCheckpoint
         cancellationPersistenceAction = cancellationPersistenceCheckpoint
@@ -314,22 +320,36 @@ public actor PipelineCoordinator {
         activeJobID = nil
         activePhase = nil
         queueTask = nil
+        cancellationRequests.removeAll()
     }
 
     public func cancel(jobID: JobID) async throws {
         while true {
-            if activeJobID == jobID {
+            if isExecuting(jobID) {
                 guard activePhase != .committing else {
                     throw PipelineError.cancellationTooLate(jobID)
                 }
+                let attempt = activeClaim?.job.attemptCount
                 cancellationRequests.insert(jobID)
                 activeTask?.cancel()
                 while true {
                     if let runtimeFailure { throw runtimeFailure }
-                    guard try await jobStore.load(jobID).status == .running else {
+                    // Read before the store is: the job may settle while this
+                    // waits, and then the loaded state is the older one.
+                    let wasExecuting = isExecuting(jobID)
+                    let current = try await jobStore.load(jobID)
+                    guard current.status == .running else {
+                        cancellationRequests.remove(jobID)
+                        // stop() kept the job for the next start, or it failed
+                        // in a way that is tried again by itself.
+                        if current.status == .queued
+                            || current.failureReason == .textModelLimitedInBackground { break }
                         return
                     }
-                    guard activeJobID == jobID else {
+                    // Stopped and started again meanwhile: that attempt has
+                    // to be cancelled as well.
+                    if let attempt, current.attemptCount != attempt { break }
+                    guard wasExecuting else {
                         let failure = PipelineError.persistenceFailure(
                             "Cancellation handling ended while job \(jobID) remained running."
                         )
@@ -344,7 +364,14 @@ public actor PipelineCoordinator {
                 // JobStore. Yield once so consumeQueue can publish its active
                 // phase, then make the cancellation decision from fresh state.
                 await Task.yield()
-                if activeJobID == jobID { continue }
+                if isClaiming {
+                    try await Task.sleep(for: pollInterval)
+                    continue
+                }
+                // stop() may have put the job back, or it failed, meanwhile.
+                let status = try await jobStore.load(jobID).status
+                if status == .queued || status == .failed
+                    || isClaiming || isExecuting(jobID) { continue }
                 return
             }
             do {
@@ -368,6 +395,12 @@ public actor PipelineCoordinator {
         }
     }
 
+    /// Whether this coordinator holds the job, also before its work begins and
+    /// while `stop()` is putting it back into the queue.
+    private func isExecuting(_ jobID: JobID) -> Bool {
+        activeJobID == jobID || activeClaim?.job.id == jobID
+    }
+
     public func waitUntilIdle() async throws {
         while true {
             if let runtimeFailure { throw runtimeFailure }
@@ -383,7 +416,11 @@ public actor PipelineCoordinator {
     private func consumeQueue() async {
         while !Task.isCancelled {
             do {
-                guard let claim = try await claimNextJob() else {
+                isClaiming = true
+                defer { isClaiming = false }
+                let nextClaim = try await claimNextJob()
+                isClaiming = false
+                guard let claim = nextClaim else {
                     try await Task.sleep(for: pollInterval)
                     continue
                 }
@@ -407,6 +444,8 @@ public actor PipelineCoordinator {
                 } catch {
                     await handle(error, for: job)
                 }
+                // A request must not reach a later attempt of the same job.
+                cancellationRequests.remove(job.id)
                 activeTask = nil
                 activeJobID = nil
                 activePhase = nil
@@ -414,6 +453,7 @@ public actor PipelineCoordinator {
                     activeClaim = nil
                 }
             } catch is CancellationError {
+                if let activeClaim { await returnToQueue(activeClaim.job) }
                 break
             } catch {
                 if let activeClaim {
@@ -686,6 +726,7 @@ public actor PipelineCoordinator {
     }
 
     private func executeFinalASR(_ job: Job) async throws {
+        lastFinalASREngineRunFailed = false
         try await setMeetingStatus(.processing, for: job)
         let effectiveLocale = Self.finalASRLocale(for: job, fallback: locale)
         let providerID = job.transcriptionProviderID ?? .apple
@@ -1390,6 +1431,7 @@ public actor PipelineCoordinator {
                     transaction: transaction
                 )
             }
+            enqueueAutomaticReport(after: job, transaction: transaction)
             _ = try jobStore.transition(
                 job.id,
                 to: .finished,
@@ -1403,6 +1445,24 @@ public actor PipelineCoordinator {
         if meetingChanged {
             await library.publishMeetingChange(job.meetingID)
         }
+        if job.kind == .templateRender {
+            await reportHooks.didFinishReport(job)
+        }
+    }
+
+    /// Automatic minutes are an extra. Failing to add them must not turn a
+    /// finished transcript into a failed one.
+    private func enqueueAutomaticReport(
+        after job: Job,
+        transaction: LibraryMutationTransaction
+    ) {
+        try? AutomaticReport.enqueueIfDue(
+            after: job,
+            library: library,
+            jobStore: jobStore,
+            templateFor: reportHooks.automaticTemplateID,
+            transaction: transaction
+        )
     }
 
     private func settleMeetingStatus(
@@ -1423,7 +1483,15 @@ public actor PipelineCoordinator {
             await cancelJobForGenerationChange(job)
             return
         }
-        if error is CancellationError {
+        // Whatever the engine reports while the pipeline stops is a result of
+        // stopping. A real error comes back with the next attempt. A report
+        // from an external endpoint is not sent a second time unasked.
+        let isExternal = job.textModelEndpointID != nil && job.nativeGemmaModelSnapshot == nil
+        if stopping, !cancellationRequests.contains(job.id), !isExternal {
+            await returnToQueue(job)
+            return
+        }
+        if error is CancellationError || cancellationRequests.contains(job.id) {
             if cancellationRequests.remove(job.id) != nil {
                 do {
                     try cancellationPersistenceAction(
@@ -1468,6 +1536,24 @@ public actor PipelineCoordinator {
             fallback = await engageFinalASRFallback(for: job, error: error)
         }
         await persistFailure(error, for: job, fallback: fallback)
+    }
+
+    /// Keeps a job that `stop()` cut short for the next start.
+    private func returnToQueue(_ job: Job) async {
+        do {
+            guard try await jobStore.load(job.id).status == .running else { return }
+            try withCurrentMeetingGeneration(for: job) { transaction in
+                try runStore.removeTemporaryArtifacts(for: job, transaction: transaction)
+            }
+            _ = try await jobStore.transition(job.id, to: .queued)
+            // `cancel` finds the job queued and settles it. A request whose
+            // caller is gone must not affect the next attempt.
+            cancellationRequests.remove(job.id)
+        } catch PipelineError.importedGenerationChanged {
+            await cancelJobForGenerationChange(job)
+        } catch {
+            runtimeFailure = .persistenceFailure(String(describing: error))
+        }
     }
 
     private func persistFailure(
@@ -1666,6 +1752,12 @@ public actor PipelineCoordinator {
         if job.kind == .templateRender,
            case PipelineError.textModelEndpointConfigurationIncomplete = error {
             return .textModelEndpointConfigurationIncomplete
+        }
+        // The renderer wraps provider errors and keeps only their diagnostic.
+        if job.kind == .templateRender,
+           (error as? any TextModelDiagnosticProviding)?.textModelDiagnostic.providerCode
+               == TextModelProviderError.limitedInBackground.textModelDiagnostic.providerCode {
+            return .textModelLimitedInBackground
         }
         if job.kind == .diarization,
            let diarizationError = error as? DiarizationError,

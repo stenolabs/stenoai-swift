@@ -110,6 +110,28 @@ public struct Template: Codable, Equatable, Sendable {
 }
 
 public extension Template {
+    /// Versioned report mode outside the editable template gallery.
+    static let basicSummary = Template(
+        id: "org.steno.basic-summary.v1",
+        name: "Basic Summary",
+        description: "A short, factual summary of the meeting in one paragraph.",
+        version: 1,
+        sections: [
+            TemplateSection(
+                id: "summary",
+                title: "Summary",
+                prompt: """
+                Summarise the main substance of the conversation in one short paragraph. Include only the most important topics and supported outcomes. Use prose without headings or lists. \(hallucinationGuard)
+                """
+            ),
+        ],
+        prompts: TemplatePromptComponents(
+            role: "You write concise, factual meeting summaries strictly from the material provided.",
+            mapInstructions: "Summarise the central content of this transcript excerpt in one short paragraph. Keep proposals and open questions distinct from agreed outcomes. If the excerpt contains no substantive content, return an empty value.",
+            reduceInstructions: "Combine the main points in one short paragraph without repetition, headings, or lists. Preserve the distinction between discussion and agreement. Do not invent decisions, tasks, or other unsupported details."
+        )
+    )
+
     static let meetingMinutes = Template(
         id: "meeting-minutes",
         name: "Meeting Minutes",

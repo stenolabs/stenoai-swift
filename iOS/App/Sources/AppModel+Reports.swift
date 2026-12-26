@@ -1,6 +1,7 @@
 import Foundation
 import StenoDomain
 import StenoPipeline
+import UIKit
 
 enum AppModelReportError: LocalizedError {
     case runtimeUnavailable
@@ -62,6 +63,7 @@ extension AppModel {
         meetingID: MeetingID,
         textModelEndpointID: String?,
         textModelEndpointSnapshot: TextModelEndpointSnapshot? = nil,
+        templateID: String = Template.meetingMinutes.id,
         preflight: TemplateRenderPreflight
     ) async throws -> Job {
         let runtime = try reportRuntime()
@@ -73,11 +75,22 @@ extension AppModel {
             library: runtime.library,
             jobStore: runtime.jobStore,
             meetingID: meetingID,
-            templateID: Template.meetingMinutes.id,
+            templateID: templateID,
             textModelEndpointID: textModelEndpointID,
             textModelEndpointSnapshot: textModelEndpointSnapshot,
             preflight: preflight
         )
+    }
+
+    /// The system may refuse the on-device model while Steno is in the
+    /// background. Such minutes get another attempt once it is in front.
+    func retryMinutesLimitedInBackground() async {
+        guard UIApplication.shared.applicationState != .background,
+              let runtime,
+              let retried = try? await LimitedReportRetrier.requeue(jobStore: runtime.jobStore),
+              !retried.isEmpty
+        else { return }
+        minutesRetryCount += 1
     }
 
     func cancelReportJob(_ jobID: JobID) async throws {

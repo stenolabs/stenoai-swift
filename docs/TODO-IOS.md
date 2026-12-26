@@ -12,6 +12,7 @@ that every macOS platform integration exists on iPhone or iPad.
 | Duration | Meeting duration uses the complete appended timeline, including offsets, rather than the longest individual asset. Home shows a duration when usable media metadata exists. |
 | Home | Home is the initial route and offers recording, a new note, and the eight most recent meetings. Native list layout and adaptive metadata accommodate compact widths. Long titles wrap in the list and appear in full with the duration in meeting detail. Compact meeting toolbars place preparation and sharing in the actions menu. |
 | Content search | Sidebar search defaults to notes, reports, and transcripts through the shared local search index. A scope control appears while searching. An indexing failure is visible and retains title search as a fallback. Removed meetings are filtered from results. |
+| Minutes | A template can be picked for each report, and a default template is set under Language models. Optional automatic minutes are off by default. They are created once per final transcript that becomes visible, after its speaker separation has ended, always with Apple Intelligence on the device. Turning them on or separating speakers again does not add minutes to earlier meetings. If the system refuses the model in the background, they are tried again once Steno is in front. While Steno is not in front, a silent local notification says that minutes are ready without naming the meeting. Creating and editing own templates remains Mac only. |
 | Library chat | Chat uses the shared source collector, prompt builder, streaming service, and endpoint-bound external-send consent. Scope can be all meetings, a folder, or selected meetings. Private conversation files persist across launches. Conflicting edits or deletion from another iPad window are rejected. |
 | Meeting preparation | A meeting's preparation sheet explicitly selects related earlier reports using the shared title/confirmed-attendee matching and prompt logic. Empty sources and failures remain visible. External destinations require consent. |
 | Recoverable deletion | Deletion cancels processing and flushes notes before moving the original meeting directory. iOS uses a private, backup-excluded library trash because system Trash is unavailable. Immediate Undo and Recently deleted support restoration, including after restart, without overwriting another meeting or reviving cancelled jobs or stale note editors. Deletion returns the affected window to Home; the dismissible Undo banner appears above the content without covering recording controls. |
@@ -75,6 +76,8 @@ sets its normal Dynamic Type size rather than inheriting simulator preferences.
 - Freeform iPad window resizing and simultaneous interaction across two scenes
   were not manually exercised. Per-window navigation and conflicting chat
   mutations are covered by regression tests.
+- Automatic minutes with the screen locked: whether the system lets the
+  on-device model finish in the background, and the notification for them.
 - Interruption by an accepted and a declined call, the notification behind a
   locked screen, and continuing afterwards need a physical iPhone. The tests use
   a simulated audio session and microphone.

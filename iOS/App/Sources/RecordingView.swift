@@ -2,6 +2,7 @@ import StenoAudioCore
 import StenoTranscription
 import StenoiOSAudio
 import SwiftUI
+import UIKit
 
 /// The recording screen, for phone and tablet.
 ///
@@ -31,7 +32,7 @@ struct RecordingView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     @FocusState private var notesFocused: Bool
-    let showReadiness: () -> Void
+    let router: NavigationRouter
 
     /// The longest line of text still comfortable to read, and the width the
     /// controls stop growing at. Beyond this a wider window only adds margin.
@@ -129,15 +130,55 @@ struct RecordingView: View {
                 .accessibilityIdentifier("recording-open-microphone-settings")
             }
 
-            if app.models.isReady(for: app.language.locale) == false {
-                Button("Open audio readiness", action: showReadiness)
+            if !model.isActive,
+               !app.language.recordingSelection.effectiveLocaleWasChosenExplicitly,
+               !app.language.available.isEmpty {
+                inlineLanguageMenu
+            } else if app.models.isReady(for: app.language.locale) == false {
+                Button("Open audio readiness") { router.openSettings(.audioReadiness) }
                     .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
             }
         }
         .frame(maxWidth: Self.readableWidth, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding()
         .background(.bar)
+        .overlay(alignment: .bottom) { Divider() }
+    }
+
+    private var inlineLanguageMenu: some View {
+        Menu {
+            Button {
+                Task { await app.setLanguage(app.language.locale.identifier) }
+            } label: {
+                Label("Confirm \(app.language.selectedDisplayName)", systemImage: "checkmark.circle")
+            }
+            Divider()
+            ForEach(app.language.available, id: \.identifier) { locale in
+                Button {
+                    Task { await app.setLanguage(locale.identifier) }
+                } label: {
+                    if locale.identifier.caseInsensitiveCompare(app.language.locale.identifier) == .orderedSame {
+                        Label(app.language.displayName(locale), systemImage: "checkmark")
+                    } else {
+                        Text(app.language.displayName(locale))
+                    }
+                }
+            }
+            Divider()
+            Button {
+                router.openSettings(.audioReadiness)
+            } label: {
+                Label("Audio readiness", systemImage: "waveform")
+            }
+        } label: {
+            Label("Confirm transcription language", systemImage: "globe")
+                .font(.subheadline.weight(.medium))
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.capsule)
+        .disabled(!app.canChangeLanguage)
     }
 
     private var timer: some View {
@@ -190,7 +231,7 @@ struct RecordingView: View {
             )
         case .preparing:
             return StatusMessage(
-                text: String(localized: "Preparing the recogniser…"),
+                text: String(localized: "Preparing to record…"),
                 symbol: "hourglass",
                 tint: .secondary
             )
@@ -206,7 +247,7 @@ struct RecordingView: View {
             // never "some samples went missing" but always "the run is over".
             if let reason = model.involuntaryStop {
                 return StatusMessage(
-                    text: involuntaryStopText(reason),
+                    text: RecordingPresentation.involuntaryStopText(reason),
                     symbol: "exclamationmark.triangle.fill",
                     tint: .red
                 )
@@ -238,21 +279,6 @@ struct RecordingView: View {
         }
     }
 
-    private func involuntaryStopText(_ reason: RecordingStopReason) -> String {
-        switch reason {
-        case .requested:
-            String(localized: "Recording ended.")
-        case .lowDiskSpace:
-            String(localized: "Recording stopped: the device ran out of space. Everything up to that point is saved.")
-        case .writerFailure:
-            String(localized: "Recording stopped: the audio file could not be written. Everything up to that point is saved.")
-        case .ringBufferOverflow:
-            String(localized: "Recording stopped: audio arrived faster than it could be written. Everything up to that point is saved.")
-        case .diskSpaceMonitoringFailure:
-            String(localized: "Recording stopped: free disk space could not be checked for 30 seconds. Everything up to that point is saved.")
-        }
-    }
-
     // MARK: - Transcript
 
     @ViewBuilder
@@ -260,12 +286,17 @@ struct RecordingView: View {
         if model.liveTranscriptRows.isEmpty {
             // Kept out of the scroll view: with a bottom anchor an empty state
             // would cling to the lower edge, which reads as a layout fault.
-            VStack(spacing: 8) {
+            VStack(spacing: 10) {
                 Spacer()
+                Image(systemName: isRecording ? "waveform" : "mic")
+                    .font(.title2)
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
                 Text(RecordingPresentation.emptyStateText(
                     isRecording: isRecording,
                     hasTranscriptionFailure: model.transcriptionFailure != nil
                 ))
+                    .font(.body)
                     .foregroundStyle(.secondary)
                 if model.transcriptionFailure != nil, isRecording {
                     Text("The audio is being captured either way.")
@@ -274,6 +305,7 @@ struct RecordingView: View {
                 }
                 Spacer()
             }
+            .padding(.horizontal)
             .frame(maxWidth: .infinity)
         } else {
             transcriptText
@@ -282,12 +314,14 @@ struct RecordingView: View {
 
     private var transcriptText: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 10) {
                 // Spoken order. Volatile text is visibly lighter, and the
                 // caption below never goes away: the live transcript is a
                 // catch-up aid, not something to quote from.
                 ForEach(model.liveTranscriptRows) { row in
                     Text(row.block.text)
+                        .font(Steno.readingBody)
+                        .lineSpacing(4)
                         .foregroundStyle(
                             row.kind == .volatile
                                 ? AnyShapeStyle(.secondary)
@@ -298,6 +332,7 @@ struct RecordingView: View {
                     Text("Preliminary, corrected after the recording.")
                         .font(.caption)
                         .foregroundStyle(.tertiary)
+                        .padding(.top, 4)
                 }
             }
             .frame(maxWidth: Self.readableWidth, alignment: .leading)
@@ -315,25 +350,54 @@ struct RecordingView: View {
     private var footer: some View {
         VStack(spacing: 0) {
             notes
-            controls
+            if !notesFocused {
+                controls
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
         }
         // Left-aligned like the header and the transcript. Centring just this
         // block made it look shifted against everything above it.
         .frame(maxWidth: Self.readableWidth, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.bar)
+        .overlay(alignment: .top) { Divider() }
+        .animation(.snappy(duration: 0.2), value: notesFocused)
     }
 
     private var notes: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Note")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text("Note")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                if let latestMarker = model.markers.last {
+                    StenoStatusPill(
+                        durationText(latestMarker),
+                        systemImage: "bookmark.fill",
+                        tint: Steno.Colors.brand
+                    )
+                }
+                Spacer(minLength: 0)
+                if notesFocused {
+                    Button("Done") {
+                        notesFocused = false
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .buttonStyle(.borderless)
+                }
+            }
             // Open, not behind a button: tapping a small field mid-conversation
             // is already too much motor work.
             TextField("Why this mattered", text: notesBinding, axis: .vertical)
-                .lineLimit(1...3)
-                .textFieldStyle(.roundedBorder)
+                .lineLimit(1...4)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(Steno.Colors.elevatedSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(Steno.Colors.subtleBorder)
+                        .allowsHitTesting(false)
+                }
                 .focused($notesFocused)
                 .disabled(!model.canEditAnnotations)
             if let message = RecordingPresentation.annotationMessage(
@@ -347,7 +411,8 @@ struct RecordingView: View {
             }
         }
         .padding(.horizontal)
-        .padding(.top, 8)
+        .padding(.top, 10)
+        .padding(.bottom, notesFocused ? 10 : 0)
     }
 
     private var notesBinding: Binding<String> {
@@ -357,39 +422,40 @@ struct RecordingView: View {
     private var controls: some View {
         HStack(spacing: 12) {
             Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 Task { await model.mark() }
             } label: {
                 Label(markerLabel, systemImage: "bookmark.fill")
+                    .font(.body.weight(.semibold))
                     .frame(maxWidth: .infinity, minHeight: 52)
             }
             .buttonStyle(.bordered)
+            .buttonBorderShape(.roundedRectangle(radius: 16))
             .disabled(!isRecording)
             .accessibilityLabel("Add marker")
             .accessibilityHint("Adds a timestamped marker to this recording.")
             .accessibilityIdentifier("recording-add-marker")
 
             Button {
-                Task {
-                    if model.isActive {
-                        await app.stopRecording()
-                        // The finished meeting has to reach the sidebar, or it
-                        // looks like the recording went nowhere.
-                    } else {
-                        _ = await app.startRecording()
-                        await app.reloadMeetings()
-                    }
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                let actions = StenoCommandActions(model: app)
+                if model.isActive {
+                    Task { await actions.stop(in: router) }
+                } else {
+                    Task { await actions.start() }
                 }
             } label: {
                 Label(
                     model.isActive ? "Stop" : "Record",
                     systemImage: model.isActive ? "stop.fill" : "record.circle"
                 )
+                .font(.body.weight(.semibold))
                 .frame(maxWidth: .infinity, minHeight: 52)
             }
             .buttonStyle(.borderedProminent)
-            .tint(model.isActive ? .red : .accentColor)
-            // Nothing to record into until the library is open.
-            .disabled(!app.canStartRecording)
+            .buttonBorderShape(.roundedRectangle(radius: 16))
+            .tint(model.isActive ? .red : Steno.Colors.brand)
+            .disabled(model.isActive ? !model.canStop : !app.canStartRecording)
             .accessibilityLabel(Text(
                 model.isActive
                     ? RecordingAccessibilityPresentation.stopLabel
@@ -415,6 +481,21 @@ struct RecordingView: View {
 }
 
 enum RecordingPresentation {
+    static func involuntaryStopText(_ reason: RecordingStopReason) -> String {
+        switch reason {
+        case .requested:
+            String(localized: "Recording ended.")
+        case .lowDiskSpace:
+            String(localized: "Recording stopped: the device ran out of space. Everything up to that point is saved.")
+        case .writerFailure:
+            String(localized: "Recording stopped: the audio file could not be written. Everything up to that point is saved.")
+        case .ringBufferOverflow:
+            String(localized: "Recording stopped: audio arrived faster than it could be written. Everything up to that point is saved.")
+        case .diskSpaceMonitoringFailure:
+            String(localized: "Recording stopped: free disk space could not be checked for 30 seconds. Everything up to that point is saved.")
+        }
+    }
+
     static func emptyStateText(
         isRecording: Bool,
         hasTranscriptionFailure: Bool

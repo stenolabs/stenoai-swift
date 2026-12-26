@@ -117,16 +117,14 @@ public enum TemplateRenderRequest {
         }
     }
 
-    /// Resolves the renderable definition for a template id: locked
-    /// built-ins (with a user override applied where one exists) and
-    /// user-defined custom templates from the catalog. The catalog lives in
-    /// UserDefaults so both enqueue-time validation here and run-time
-    /// resolution in the coordinator see the same definitions without any
+    /// Resolves the reserved summary definition before consulting the
+    /// user-editable catalog. Enqueue and execution share this lookup.
     public static func template(
         for id: String,
         defaults: UserDefaults = .standard
     ) -> Template? {
-        TemplateCatalogStore(defaults: defaults).load().resolve(id: id)
+        if id == Template.basicSummary.id { return .basicSummary }
+        return TemplateCatalogStore(defaults: defaults).load().resolve(id: id)
     }
 
     /// Report-run template precedence for a single meeting:

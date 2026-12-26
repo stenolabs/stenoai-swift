@@ -68,6 +68,36 @@ struct MeetingReportsPresentationTests {
         #expect(!state.canBeginGeneration)
     }
 
+    @Test("pending format comes from the persisted job and clears when the job ends")
+    func pendingFormatComesFromJob() {
+        var active = Job(
+            kind: .templateRender,
+            meetingID: MeetingID(),
+            templateID: Template.meetingMinutes.id,
+            status: .running
+        )
+        var state = MeetingReportsPresentation()
+        state.reconcile(reports: [], jobs: [active])
+        #expect(MeetingReportFormat(templateID: state.pendingTemplateID) == .fullMinutes)
+        #expect(!state.canBeginGeneration)
+
+        active.status = .cancelled
+        state.reconcile(reports: [], jobs: [active])
+        #expect(state.pendingTemplateID == nil)
+        #expect(state.canBeginGeneration)
+    }
+
+    @Test("a report that arrives replaces the error of the attempt before it")
+    func arrivingReportErasesError() {
+        var state = MeetingReportsPresentation()
+        state.reconcile(reports: [], jobs: [])
+        state.actionFailed("MODEL_FAILED")
+
+        state.reconcile(reports: [report("new", at: 1)], jobs: [])
+
+        #expect(state.errorMessage == nil)
+    }
+
     @Test("a later snapshot does not erase an action error")
     func snapshotDoesNotEraseActionError() {
         var state = MeetingReportsPresentation()
@@ -199,7 +229,7 @@ struct MeetingReportsPresentationTests {
         #expect(state.isPending)
         state.reconcile(reports: [old], jobs: [finished])
         #expect(!state.isPending)
-        #expect(state.errorMessage == "The minutes finished without a readable result.")
+        #expect(state.errorMessage == String(localized: "The summary finished without a readable result."))
     }
 
     @Test("failure preserves an explicitly selected older version")
@@ -300,7 +330,7 @@ struct MeetingReportsPresentationTests {
         state.reconcile(reports: [unrelated], jobs: [observed, other])
 
         #expect(!state.isPending)
-        #expect(state.errorMessage == "The minutes finished without a readable result.")
+        #expect(state.errorMessage == String(localized: "The summary finished without a readable result."))
         #expect(state.shownReport == unrelated)
     }
 
@@ -671,6 +701,62 @@ struct MeetingReportsPresentationTests {
         #expect(!state.isShownVersion(second))
     }
 
+    @Test("version labels identify each stored format")
+    func versionLabelsUseStoredTemplate() {
+        let minutes = report("minutes", at: 1)
+        let summary = report("summary", at: 1, template: .basicSummary)
+        let locale = Locale(identifier: "en_US")
+
+        #expect(MeetingReportsPresentation.versionLabel(minutes, locale: locale).hasPrefix("Full minutes"))
+        #expect(MeetingReportsPresentation.versionLabel(summary, locale: locale).hasPrefix("Short summary"))
+    }
+
+    @Test("a customized version label keeps the name stored with the report")
+    func customizedVersionLabelKeepsStoredName() {
+        let standard = Template.meetingMinutes
+        let customized = Template(
+            id: standard.id,
+            name: "Board Minutes",
+            description: standard.description,
+            version: standard.version + 1,
+            sections: standard.sections,
+            prompts: standard.prompts
+        )
+        let result = report("minutes", at: 1, template: customized)
+        #expect(MeetingReportsPresentation.versionLabel(result).hasPrefix("Board Minutes"))
+    }
+
+    @Test("meeting preferences restore the picked report and reset when the meeting changes")
+    func meetingPreferencesScope() {
+        let meetingID = MeetingID()
+        let first = report("old", at: 1)
+        let latest = report("latest", at: 2)
+        let endpoint = TextModelEndpointSnapshot(
+            id: UUID(),
+            name: "Endpoint",
+            baseURL: URL(string: "https://example.test/v1")!,
+            modelID: "fixture",
+            requiresAPIKey: false
+        )
+        var preferences = MeetingReportPreferences()
+        preferences.selectMeeting(meetingID, defaultEndpoint: nil)
+        preferences.format = .fullMinutes
+        preferences.endpoint = endpoint
+        preferences.selectedRunID = first.runID
+
+        preferences.selectMeeting(meetingID, defaultEndpoint: nil)
+        var reopened = MeetingReportsPresentation(selectedRunID: preferences.selectedRunID)
+        reopened.reconcile(reports: [latest, first], jobs: [])
+        #expect(reopened.shownReport?.runID == first.runID)
+        #expect(preferences.format == .fullMinutes)
+        #expect(preferences.endpoint == endpoint)
+
+        preferences.selectMeeting(MeetingID(), defaultEndpoint: nil)
+        #expect(preferences.selectedRunID == nil)
+        #expect(preferences.format == nil)
+        #expect(preferences.endpoint == nil)
+    }
+
     @Test(
         "Apple availability maps all states",
         arguments: [
@@ -788,13 +874,14 @@ struct MeetingReportsPresentationTests {
         _ markdown: String,
         at timestamp: TimeInterval,
         modelVersion: String? = nil,
-        runID: RunID = RunID()
+        runID: RunID = RunID(),
+        template: Template = .meetingMinutes
     ) -> StoredTemplateResult {
         StoredTemplateResult(
             runID: runID,
             result: TemplateResult(
                 markdown: markdown,
-                template: .meetingMinutes,
+                template: template,
                 engine: EngineDescriptor(
                     name: "fixture",
                     version: "1",

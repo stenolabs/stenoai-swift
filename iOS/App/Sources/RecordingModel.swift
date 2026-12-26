@@ -63,7 +63,9 @@ final class RecordingModel {
 
     private(set) var state: State = .idle
     /// Laeuft ein Stop, teilen sich alle weiteren Aufrufer diesen Task.
-    private var stopTask: Task<Void, Never>?
+    private var stopTask: Task<MeetingID?, Never>?
+    /// A stop was requested and waits for the start to finish.
+    private var isStopPending = false
     /// Fehler beim Schliessen der Spur, von `tearDown` gesetzt.
     private var stopFailure: String?
     private(set) var level: AudioLevel = .silence
@@ -121,6 +123,10 @@ final class RecordingModel {
     /// feed, because a feed keeps only what its recognizer reports.
     private var earlierLiveRows: [LiveTranscriptFeed.Row] = []
     private var startTask: Task<Void, Never>?
+    /// The system's microphone prompt is on screen. It can stay there for any
+    /// length of time, so a stop must not wait for it.
+    private var isAskingForMicrophone = false
+    private var stopWasRequestedWhileAsking = false
     private var isSavingAfterUnexpectedStop = false
     private let finalizer: RecordingFinalizer
     private let microphonePermissionStatus: @MainActor () -> RecordPermissionStatus
@@ -200,6 +206,14 @@ final class RecordingModel {
         }
     }
 
+    /// Also while the recording is still starting. Only the system's
+    /// microphone prompt has to be answered first.
+    var canStop: Bool {
+        isActive && stopTask == nil && !isStopPending && !isAskingForMicrophone
+    }
+
+    private var isCapturing: Bool { state == .recording && stopTask == nil }
+
     // MARK: - Lifecycle
 
     /// Starts capture, then attaches transcription to it.
@@ -253,6 +267,13 @@ final class RecordingModel {
         stopNotifier.withdraw()
     }
 
+    /// The user has read why the last recording ended by itself.
+    func dismissInvoluntaryStop() {
+        guard !isActive else { return }
+        involuntaryStop = nil
+        stopNotifier.withdraw()
+    }
+
     private func begin(
         continuing existingMeetingID: MeetingID?,
         locale: Locale,
@@ -261,6 +282,7 @@ final class RecordingModel {
     ) async {
         guard !isActive, let runtime, let notesSessions else { return }
         state = .preparing
+        stopWasRequestedWhileAsking = false
         interruptionLatch.reset()
         let task = Task {
             await performStart(
@@ -295,11 +317,19 @@ final class RecordingModel {
         var permission = microphonePermissionStatus()
         microphonePermission = permission
         if permission == .notDetermined {
+            isAskingForMicrophone = true
             permission = await microphonePermissionRequest()
+            isAskingForMicrophone = false
             microphonePermission = permission
         }
         guard permission == .authorized else {
             state = .failed(Self.microphoneDeniedMessage)
+            didBecomeIdle?()
+            return
+        }
+        if stopWasRequestedWhileAsking {
+            state = .idle
+            didBecomeIdle?()
             return
         }
         transcriptionFailure = nil
@@ -422,15 +452,15 @@ final class RecordingModel {
                 await stopForInterruption(pendingReason)
                 return
             }
-            await prepareAnnotations(
-                meetingID: meeting.id,
-                sessions: notesSessions
-            )
+            let annotations = await notesSessions.session(for: meeting.id)
+            if isCapturing, self.session === session {
+                notesSession = annotations
+            }
         } catch {
             // The state changes last: until the capture is closed, nothing else
             // may start or continue.
-            if continuationIsCapturing {
-                await performStop()
+            if continuationIsCapturing, let existingMeetingID {
+                _ = await performStop(meetingID: existingMeetingID, runtime: runtime)
                 if state == .idle { state = .failed(error.localizedDescription) }
             } else {
                 await tearDown()
@@ -493,12 +523,22 @@ final class RecordingModel {
     /// job is queued, same as the Mac: the live text is a catch-up aid and
     /// gets corrected by the proper run, but losing it entirely because the
     /// proper run has not happened yet would be worse.
-    func stop() async {
+    ///
+    /// Returns the meeting once it is saved, and only to the caller whose
+    /// request ended the recording. Nil if it ended by itself or failed.
+    @discardableResult
+    func stop() async -> MeetingID? {
+        if isAskingForMicrophone {
+            stopWasRequestedWhileAsking = true
+            return nil
+        }
         // Stopping a recording that is still starting has to wait for it.
         // Otherwise there is nothing to stop yet, and the start goes on to
         // open the microphone after the user asked for the opposite.
         if state == .preparing, let startTask {
+            isStopPending = true
             await startTask.value
+            isStopPending = false
         }
         // Ein gemeinsamer Task statt eines Zustands: der Hauptaktor gibt an
         // jedem `await` ab, und es gibt jetzt zwei Aufrufer - den Knopf und
@@ -507,64 +547,73 @@ final class RecordingModel {
         // und reihten je einen Final-ASR-Job ein. Der Zweite wartet hier auf
         // den Ersten und ist danach fertig.
         if let stopTask {
-            await stopTask.value
-            return
+            _ = await stopTask.value
+            return nil
         }
         // Nothing runs, or the start being waited for above has failed.
-        guard isActive else { return }
-        let task = Task { await performStop() }
+        guard state == .recording, let recordedMeeting = meetingID, let runtime else {
+            return nil
+        }
+        let task = Task { await performStop(meetingID: recordedMeeting, runtime: runtime) }
         stopTask = task
-        await task.value
-        // Nur den eigenen, aus demselben Grund wie beim Sprachwechsel.
-        if stopTask == task { stopTask = nil }
+        return await task.value
     }
 
-    private func performStop() async {
-        let recordedMeeting = meetingID
+    private func performStop(
+        meetingID recordedMeeting: MeetingID,
+        runtime: PipelineRuntime
+    ) async -> MeetingID? {
         stopFailure = nil
         let output = await tearDown()
         await finishAnnotations()
-        if let stopFailure {
-            state = .failed(stopFailure)
-        }
-
-        if let runtime, let recordedMeeting {
-            do {
-                if stopFailure != nil {
-                    _ = try await runtime.library.updateMeetingStatus(recordedMeeting, to: .interrupted)
-                    let recovery = try await CaptureRecovery.run(
-                        library: runtime.library, jobStore: runtime.jobStore,
-                        onlyMeetingID: recordedMeeting, scheduleJobs: false
-                    )
-                    if let failure = recovery.failures.first(where: { !($0.error is CaptureRecovery.AdoptionRefusal) }) {
-                        throw failure.error
-                    }
-                }
-                let meeting = try await runtime.library.loadMeeting(recordedMeeting)
-                try await finalizer.finalize(
-                    meeting: meeting,
-                    output: output,
-                    // The question whether a short recording is worth
-                    // processing is for a deliberate stop of a new one. After
-                    // an interruption nobody decided anything, and a continued
-                    // meeting is worth it already.
-                    recordedDuration: stopFailure == nil && involuntaryStop == nil
-                        && !isSavingAfterUnexpectedStop && !continuesMeeting
-                        ? stoppedRecordingDuration
-                        : nil,
-                    library: runtime.library,
-                    jobStore: runtime.jobStore
+        var failure = stopFailure
+        do {
+            if stopFailure != nil {
+                _ = try await runtime.library.updateMeetingStatus(recordedMeeting, to: .interrupted)
+                let recovery = try await CaptureRecovery.run(
+                    library: runtime.library, jobStore: runtime.jobStore,
+                    onlyMeetingID: recordedMeeting, scheduleJobs: false
                 )
-                try CaptureRecovery.completeFinalization(layout: runtime.library.layout, meetingID: recordedMeeting)
-            } catch {
-                state = .failed(error.localizedDescription)
+                if let failure = recovery.failures.first(where: { !($0.error is CaptureRecovery.AdoptionRefusal) }) {
+                    throw failure.error
+                }
             }
+            let meeting = try await runtime.library.loadMeeting(recordedMeeting)
+            try await finalizer.finalize(
+                meeting: meeting,
+                output: output,
+                // The question whether a short recording is worth
+                // processing is for a deliberate stop of a new one. After
+                // an interruption nobody decided anything, and a continued
+                // meeting is worth it already.
+                recordedDuration: stopFailure == nil && involuntaryStop == nil
+                    && !isSavingAfterUnexpectedStop && !continuesMeeting
+                    ? stoppedRecordingDuration
+                    : nil,
+                library: runtime.library,
+                jobStore: runtime.jobStore
+            )
+            try CaptureRecovery.completeFinalization(layout: runtime.library.layout, meetingID: recordedMeeting)
+        } catch {
+            failure = error.localizedDescription
         }
 
-        if case .failed = state {} else { state = .idle }
+        // Together with the state, without a suspension in between: whoever
+        // sees the recording end may start the next one.
+        stopTask = nil
+        if let failure {
+            state = .failed(failure)
+        } else {
+            state = .idle
+        }
+        let completedMeeting = failure == nil && involuntaryStop == nil
+            && !isSavingAfterUnexpectedStop
+            ? recordedMeeting
+            : nil
         elapsed = 0
         startedAt = nil
         didBecomeIdle?()
+        return completedMeeting
     }
 
     /// Marks the current moment. One tap, and it must work while recording.
@@ -773,12 +822,14 @@ final class RecordingModel {
                 } catch {
                     return
                 }
-                await self?.tick()
+                guard let self else { return }
+                await self.tick()
             }
         }
     }
 
     private func tick() async {
+        guard let session, let micSource, isMonitoring(session) else { return }
         let now = Date()
         // Zuerst der Endzustand, dann erst Pegel und Zeit. Die Sitzung
         // beendet sich selbst, wenn der Platz knapp wird, ein Writer
@@ -786,40 +837,45 @@ final class RecordingModel {
         // liefen roter Punkt und Laufzeit weiter, und der Nutzer hielt die
         // folgenden Minuten fuer aufgenommen - der Fehler faellt erst beim
         // Abhoeren auf, wenn die Besprechung vorbei ist.
-        if let session {
-            let sessionState = await session.state
-            if sessionState.isTerminal {
-                await finishAfterSelfStop()
-                return
-            }
-            // The session is closing itself and has already stopped the
-            // microphone. The next tick reports why.
-            if sessionState == .stopping { return }
+        let sessionState = await session.state
+        guard isMonitoring(session) else { return }
+        if sessionState.isTerminal {
+            await finishAfterSelfStop()
+            return
         }
-        if let micSource, !(await micSource.running) {
+        // The session is closing itself and has already stopped the
+        // microphone. The next tick reports why.
+        if sessionState == .stopping { return }
+        let microphoneIsRunning = await micSource.running
+        guard isMonitoring(session) else { return }
+        if !microphoneIsRunning {
             await handleInterruption(
                 String(localized: "the microphone could not restart after its audio configuration changed")
             )
             return
         }
+        // The level comes from the session rather than a second tap: two taps
+        // on one input node is how you get a silent recording.
+        let currentLevel = AudioLevel(await session.levels(for: .microphone))
+        guard isMonitoring(session) else { return }
         if let startedAt {
             elapsed = now.timeIntervalSince(startedAt)
         }
-        // The level comes from the session rather than a second tap: two taps
-        // on one input node is how you get a silent recording.
-        if let session {
-            level = AudioLevel(await session.levels(for: .microphone))
-            silence.update(level, at: now)
-        }
+        level = currentLevel
+        silence.update(currentLevel, at: now)
         silentSeconds = silence.silentSeconds(at: now) ?? 0
         isSilenceAlarming = silence.isAlarming(at: now)
+    }
+
+    private func isMonitoring(_ session: RecordingSession) -> Bool {
+        !Task.isCancelled && isCapturing && self.session === session
     }
 
     /// Die Sitzung hat von sich aus aufgehoert. Denselben Weg nehmen wie ein
     /// gewollter Stop, damit das bereits Aufgenommene und das Live-Transkript
     /// erhalten bleiben - nur ohne den Knopf.
     ///
-    /// `stop()` setzt `involuntaryStop` aus dem `stopReason` der Sitzung, die
+    /// `tearDown()` setzt `involuntaryStop` aus dem `stopReason` der Sitzung, die
     /// Oberflaeche zeigt den Grund also von selbst.
     private func finishAfterSelfStop() async {
         guard isActive, canStopUnexpectedly else { return }
@@ -853,7 +909,7 @@ final class RecordingModel {
     private func observeSessionEvents(_ stream: AsyncStream<AudioSessionEvent>) {
         sessionEventTask = Task { [weak self] in
             for await event in stream {
-                guard let self else { return }
+                guard let self, !Task.isCancelled else { return }
                 switch event {
                 case .interruptionBegan(let reason):
                     await self.handleInterruption(describing(reason))
@@ -885,7 +941,8 @@ final class RecordingModel {
         // Registrieren der Spur, hat `performStop` den Grund gesetzt, und
         // "Audio bis \(at) ist intakt" waere dann eine Zusicherung, fuer
         // die es womoeglich gar keine registrierte Originalspur gibt.
-        if case .failed = state { return }
+        // A recording started in the meantime keeps its own state, too.
+        guard state == .idle else { return }
         // The session had already ended for a reason of its own, such as a
         // full disk. That reason is on screen, and continuing would not help.
         guard involuntaryStop == nil else { return }

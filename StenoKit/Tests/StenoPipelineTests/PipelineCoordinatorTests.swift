@@ -1534,8 +1534,8 @@ struct PipelineCoordinatorTests {
         }
     }
 
-    @Test("stopping the coordinator never leaves its active job running")
-    func stopTerminatesTheActiveJob() async throws {
+    @Test("stopping the coordinator keeps its active job for the next start")
+    func stopReturnsTheActiveJobToTheQueue() async throws {
         try await withTemporaryDirectory { root in
             let fixture = try await makePipelineFixture(at: root)
             let provider = FakeTranscriptionProvider(behavior: .block)
@@ -1555,7 +1555,55 @@ struct PipelineCoordinatorTests {
 
             await coordinator.stop()
 
-            #expect(try await fixture.jobStore.load(fixture.job.id).status == .failed)
+            #expect(try await fixture.jobStore.load(fixture.job.id).status == .queued)
+            #expect(try temporaryRunDirectories(
+                library: fixture.library,
+                meetingID: fixture.meeting.id
+            ).isEmpty)
+
+            await coordinator.start()
+            try await eventually { await provider.callCount() == 2 }
+            await coordinator.stop()
+            #expect(try await fixture.jobStore.load(fixture.job.id).status == .queued)
+
+            let resumed = PipelineCoordinator(
+                library: fixture.library,
+                jobStore: fixture.jobStore,
+                providers: providers(using: FakeTranscriptionProvider(behavior: .succeed)),
+                diarizationProvider: FakeDiarizationProvider(behavior: .succeed),
+                locale: Locale(identifier: "de-DE")
+            )
+            await resumed.start()
+            try await resumed.waitUntilIdle()
+            await resumed.stop()
+            #expect(try await fixture.jobStore.load(fixture.job.id).status == .finished)
+        }
+    }
+
+    @Test("a job cancelled while the coordinator stops does not run again")
+    func cancelWhileStopping() async throws {
+        try await withTemporaryDirectory { root in
+            let fixture = try await makePipelineFixture(at: root)
+            let provider = FakeTranscriptionProvider(behavior: .block)
+            let coordinator = PipelineCoordinator(
+                library: fixture.library,
+                jobStore: fixture.jobStore,
+                providers: providers(using: provider),
+                diarizationProvider: FakeDiarizationProvider(behavior: .succeed),
+                locale: Locale(identifier: "de-DE")
+            )
+            await coordinator.start()
+            try await eventually { await provider.callCount() == 1 }
+
+            async let stopping: Void = coordinator.stop()
+            try await coordinator.cancel(jobID: fixture.job.id)
+            await stopping
+
+            #expect(try await fixture.jobStore.load(fixture.job.id).status == .cancelled)
+            await coordinator.start()
+            try await coordinator.waitUntilIdle()
+            await coordinator.stop()
+            #expect(await provider.callCount() == 1)
         }
     }
 

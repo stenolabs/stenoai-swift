@@ -2,6 +2,7 @@ import StenoDomain
 import StenoLibrary
 import StenoPipeline
 import SwiftUI
+import UIKit
 
 /// A meeting, for reading, plus its editing inspector.
 ///
@@ -16,7 +17,9 @@ import SwiftUI
 /// a marker beside a name, and a guess visibly marked as a guess.
 struct MeetingDetailView: View {
     @Environment(AppModel.self) private var app
+    @Environment(TextModelSettings.self) private var textModels
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let meetingID: MeetingID
     let router: NavigationRouter
     var showAudioReadiness: () -> Void = {}
@@ -28,6 +31,12 @@ struct MeetingDetailView: View {
     @State private var jobs: [Job] = []
     @State private var didLoad = false
     @State private var query = ""
+    @State private var isTranscriptSearchPresented = false
+    @State private var transcriptSearchFocusPending = false
+    @State private var transcriptSearchHostID = UUID()
+    @State private var detailPane: DetailPane = .transcript
+    @State private var reportPreferences = MeetingReportPreferences()
+    @State private var isShowingLanguageModels = false
     @State private var isShowingMeetingTransfer = false
     @State private var diarizationState: MeetingDiarizationJobState = .unavailable
     @State private var isRequestingDiarization = false
@@ -48,6 +57,12 @@ struct MeetingDetailView: View {
 
     private static let readableWidth: CGFloat = 720
 
+    private enum DetailPane: Hashable {
+        case transcript
+        case summary
+        case notes
+    }
+
     /// Read from the process-wide publication rather than view-local state:
     /// every window observes the exact same meeting/review pair, and a
     /// review action in one window is visible in another without a manual
@@ -66,15 +81,36 @@ struct MeetingDetailView: View {
 
         actionPresentationContent
         .sheet(isPresented: $showBrief) { MeetingBriefView(meetingID: meetingID) }
+        .sheet(isPresented: $isShowingLanguageModels) {
+            NavigationStack {
+                TextModelSettingsView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { isShowingLanguageModels = false }
+                        }
+                    }
+            }
+        }
         .safeAreaInset(edge: .top, spacing: 0) {
             ShortRecordingBanner(meetingID: meetingID)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if didLoad, hasCurrentIdentity, detailPane != .notes {
+                MeetingAudioPlaybackBar(state: audioPlaybackState)
+            }
+        }
+        .onChange(of: sizeClass) { _, newSizeClass in
+            if newSizeClass != .compact, detailPane == .notes, !router.holdsLayout {
+                detailPane = .transcript
+                router.showInspector()
+            }
         }
         .inspector(isPresented: $router.isInspectorPresented) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     MeetingNotesSection(meetingID: meetingID)
                     Divider()
-                    MeetingParticipantsSection(meeting: meeting, review: review)
+                    MeetingParticipantsSection(meeting: meeting, review: review, router: router)
                     if SpeakerReviewPresentation.shouldShowSection(
                         hasReview: review != nil,
                         error: app.reviewError(for: meetingID)
@@ -83,7 +119,8 @@ struct MeetingDetailView: View {
                         SpeakerReviewSection(
                             meetingID: meetingID,
                             review: review,
-                            isDemoMeeting: meeting?.isDemo ?? false
+                            isDemoMeeting: meeting?.isDemo ?? false,
+                            router: router
                         )
                     }
                 }
@@ -95,15 +132,37 @@ struct MeetingDetailView: View {
         .task(id: audioPlaybackLoadIdentity) {
             await audioPlaybackState.load(app: app, meetingID: meetingID)
         }
-        .onDisappear { audioPlaybackState.leave(app: app) }
+        .background {
+            TranscriptFindShortcut(isEnabled: canFocusTranscriptSearch, action: focusTranscriptSearch)
+        }
+        .onChange(of: canFocusTranscriptSearch ? meetingID : nil, initial: true) { _, availableMeetingID in
+            router.updateTranscriptSearchHost(transcriptSearchHostID, meetingID: availableMeetingID)
+        }
+        .onChange(of: isEditingInSheet) { _, isEditing in
+            router.holdLayout(isEditing, for: .meeting)
+        }
+        .onDisappear {
+            router.holdLayout(false, for: .meeting)
+            router.updateTranscriptSearchHost(transcriptSearchHostID, meetingID: nil)
+            audioPlaybackState.leave(app: app)
+        }
         .task(id: shouldPresentDraftInspector) {
             guard shouldPresentDraftInspector else { return }
             // Run only after `didLoad` has produced a rendered detail. On
             // iPhone, presenting the adaptive inspector from inside the load
             // task cancels that task and leaves the replacement view loading.
             shouldPresentDraftInspector = false
-            router.showInspector()
+            if sizeClass == .compact {
+                detailPane = .notes
+            } else {
+                router.showInspector()
+            }
         }
+    }
+
+    /// Sheets whose content would be lost if this view were replaced.
+    private var isEditingInSheet: Bool {
+        correctionSession != nil || isShowingLanguageModels || showBrief
     }
 
     private struct AudioPlaybackLoadIdentity: Hashable {
@@ -127,24 +186,33 @@ struct MeetingDetailView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItemGroup(placement: .topBarTrailing) {
+                        if detailPane == .transcript, didLoad, hasCurrentIdentity {
+                            Button("Find in transcript", systemImage: "magnifyingglass") {
+                                focusTranscriptSearch()
+                            }
+                            .disabled(!canFocusTranscriptSearch)
+                            .accessibilityIdentifier("transcript-search-button")
+                        }
                         if sizeClass != .compact {
                             Button("Prepare brief…", systemImage: "sparkles") { showBrief = true }
                                 .disabled(app.recording.isActive)
                         }
-                        Button {
-                            router.toggleInspector()
-                        } label: {
-                            Label(
-                                router.isInspectorPresented ? "Hide Inspector" : "Show Inspector",
-                                systemImage: "sidebar.right"
+                        if sizeClass != .compact {
+                            Button {
+                                router.toggleInspector()
+                            } label: {
+                                Label(
+                                    router.isInspectorPresented ? "Hide Inspector" : "Show Inspector",
+                                    systemImage: "sidebar.right"
+                                )
+                            }
+                            .accessibilityHint(
+                                router.isInspectorPresented
+                                    ? "Hides meeting notes, participants, and speaker review."
+                                    : "Shows meeting notes, participants, and speaker review."
                             )
+                            .accessibilityIdentifier("meeting-inspector-toggle")
                         }
-                        .accessibilityHint(
-                            router.isInspectorPresented
-                                ? "Hides meeting notes, participants, and speaker review."
-                                : "Shows meeting notes, participants, and speaker review."
-                        )
-                        .accessibilityIdentifier("meeting-inspector-toggle")
                         if sizeClass != .compact, MeetingPresentation.canShareMeeting(status: currentMeeting?.status) {
                             Button {
                                 isShowingMeetingTransfer = true
@@ -162,6 +230,8 @@ struct MeetingDetailView: View {
                             canDelete: MeetingActionPolicy.canDelete(
                                 status: currentMeeting?.status
                             ),
+                            canFindInTranscript: canFocusTranscriptSearch,
+                            findInTranscript: focusTranscriptSearch,
                             prepareBrief: sizeClass == .compact && !app.recording.isActive ? { showBrief = true } : nil,
                             share: sizeClass == .compact && MeetingPresentation.canShareMeeting(status: currentMeeting?.status)
                                 ? { isShowingMeetingTransfer = true } : nil,
@@ -190,19 +260,8 @@ struct MeetingDetailView: View {
     private var actionPresentationContent: AnyView {
         AnyView(
             navigationContent
-                .searchable(
-                    text: $query,
-                    placement: .automatic,
-                    prompt: "Find in transcript"
-                )
-                .searchFocused($transcriptSearchIsFocused)
-                .accessibilityIdentifier("transcript-search")
                 .onChange(of: router.transcriptSearchFocusRequest) { _, _ in
-                    // The request belongs to this focused scene's router. A
-                    // detail being replaced for another route must not steal
-                    // focus during that transition.
-                    guard router.selectedMeetingID == meetingID else { return }
-                    transcriptSearchIsFocused = true
+                    focusTranscriptSearch()
                 }
                 .sheet(isPresented: $isShowingMeetingTransfer) {
                     MeetingTransferExportSheet(meetingID: meetingID)
@@ -267,8 +326,46 @@ struct MeetingDetailView: View {
         )
     }
 
+    private var canFocusTranscriptSearch: Bool {
+        router.selectedMeetingID == meetingID
+            && !router.isSidebarSearchPresented
+            && hasCurrentIdentity
+            && didLoad
+            && !showBrief
+            && !isShowingLanguageModels
+            && !isShowingMeetingTransfer
+            && correctionSession == nil
+            && retranscribeTarget == nil
+            && deleteTarget == nil
+            && router.meetingActionAlert == nil
+            && !(sizeClass == .compact && router.isInspectorPresented)
+    }
+
+    private func focusTranscriptSearch() {
+        guard canFocusTranscriptSearch else { return }
+        detailPane = .transcript
+        isTranscriptSearchPresented = true
+        transcriptSearchFocusPending = true
+    }
+
     private var meetingContent: some View {
         VStack(spacing: 0) {
+            if didLoad, hasCurrentIdentity {
+                Group {
+                    if dynamicTypeSize.isAccessibilitySize {
+                        detailPanePicker.pickerStyle(.menu)
+                    } else {
+                        detailPanePicker.pickerStyle(.segmented)
+                    }
+                }
+                .padding(.horizontal)
+                .padding(.vertical, Steno.Space.xs)
+                .accessibilityIdentifier("meeting-detail-pane-picker")
+
+                if detailPane == .transcript, isTranscriptSearchPresented {
+                    transcriptSearchField
+                }
+            }
             if let currentMeeting, DemoBadge.shouldShow(for: currentMeeting) {
                 HStack {
                     DemoBadge(meeting: currentMeeting)
@@ -290,6 +387,90 @@ struct MeetingDetailView: View {
         }
     }
 
+    private var detailPanePicker: some View {
+        Picker("Meeting", selection: Binding(
+            get: { detailPane },
+            set: { pane in
+                detailPane = pane
+                if pane != .transcript {
+                    transcriptSearchFocusPending = false
+                    transcriptSearchIsFocused = false
+                }
+            }
+        )) {
+            Text("Transcript").tag(DetailPane.transcript)
+            Text("Summary").tag(DetailPane.summary)
+            if sizeClass == .compact {
+                Text("Notes").tag(DetailPane.notes)
+            }
+        }
+    }
+
+    private var transcriptMatchCount: Int? {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let revision else { return nil }
+        return TranscriptTurnPresentation.matches(in: revision, query: trimmed).count
+    }
+
+    private var transcriptSearchField: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                    .font(.subheadline)
+                    .accessibilityHidden(true)
+                TextField("Find in transcript", text: $query)
+                    .submitLabel(.search)
+                    .focused($transcriptSearchIsFocused)
+                    .accessibilityIdentifier("transcript-search")
+                    .onSubmit { transcriptSearchIsFocused = false }
+                    .onChange(of: transcriptSearchFocusPending, initial: true) { _, pending in
+                        guard pending else { return }
+                        let selectionRevision = router.selectionRevision
+                        // Request focus from the mounted field after the update.
+                        DispatchQueue.main.async {
+                            guard router.selectionRevision == selectionRevision,
+                                  transcriptSearchFocusPending, detailPane == .transcript
+                            else { return }
+                            transcriptSearchFocusPending = false
+                            if canFocusTranscriptSearch { transcriptSearchIsFocused = true }
+                        }
+                    }
+                if let count = transcriptMatchCount {
+                    Text("\(count)")
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Steno.Colors.surface, in: Capsule())
+                        .accessibilityLabel("\(count) matches")
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(Steno.Colors.elevatedSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Steno.Colors.subtleBorder)
+                    .allowsHitTesting(false)
+            }
+
+            Button {
+                transcriptSearchFocusPending = false
+                transcriptSearchIsFocused = false
+                isTranscriptSearchPresented = false
+                query = ""
+            } label: {
+                Label("Cancel", systemImage: "xmark.circle.fill")
+                    .labelStyle(.iconOnly)
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+        }
+        .padding(.horizontal)
+        .padding(.bottom, 6)
+    }
+
     @ViewBuilder
     private var meetingProcessingStatus: some View {
         if hasCurrentIdentity, let presentation = MeetingJobPresentation.make(jobs) {
@@ -308,22 +489,63 @@ struct MeetingDetailView: View {
             if let currentMeeting {
                 Section {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(currentMeeting.title).font(.title2.bold())
+                        Text(currentMeeting.title)
+                            .font(.title2.bold())
                             .fixedSize(horizontal: false, vertical: true)
-                        if let subtitle { Text(subtitle).font(.caption).foregroundStyle(.secondary) }
+                        if let subtitle {
+                            Text(subtitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
+                    .frame(maxWidth: Self.readableWidth, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .center)
                 }
             }
-            MeetingAudioPlaybackSection(state: audioPlaybackState)
-            failedParakeetSection
-            MeetingReportsSection(
-                meetingID: meetingID,
-                review: review,
-                hasTranscript: revision?.turns.isEmpty == false,
-                unrecordedTracks: meeting?.unrecordedTracks ?? []
-            )
-            transcriptSection()
+            switch detailPane {
+            case .transcript:
+                failedParakeetSection
+                transcriptSection()
+            case .summary:
+                MeetingReportsSection(
+                    meetingID: meetingID,
+                    review: review,
+                    transcriptRevisionID: revision.flatMap { $0.turns.isEmpty ? nil : $0.id },
+                    isProcessing: MeetingJobPresentation.make(jobs) != nil,
+                    unrecordedTracks: meeting?.unrecordedTracks ?? [],
+                    isCurrentMeeting: { router.selectedMeetingID == meetingID && detailPane == .summary },
+                    showLanguageModels: {
+                        guard router.selectedMeetingID == meetingID, detailPane == .summary else { return }
+                        isShowingLanguageModels = true
+                    },
+                    preferences: $reportPreferences
+                )
+            case .notes:
+                Section {
+                    VStack(alignment: .leading, spacing: 24) {
+                        MeetingNotesSection(meetingID: meetingID)
+                        Divider()
+                        MeetingParticipantsSection(meeting: meeting, review: review, router: router)
+                        if SpeakerReviewPresentation.shouldShowSection(
+                            hasReview: review != nil,
+                            error: app.reviewError(for: meetingID)
+                        ) {
+                            Divider()
+                            SpeakerReviewSection(
+                                meetingID: meetingID,
+                                review: review,
+                                isDemoMeeting: meeting?.isDemo ?? false,
+                                router: router
+                            )
+                        }
+                    }
+                    .frame(maxWidth: Self.readableWidth, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                }
+                .listRowSeparator(.hidden)
+            }
         }
+        .id(detailPane)
         .listStyle(.plain)
         .environment(\.defaultMinListRowHeight, 0)
     }
@@ -342,6 +564,7 @@ struct MeetingDetailView: View {
                 Button("Run with Apple") {
                     retryFinalASRWithApple(failedParakeetJob)
                 }
+                transcriptionModelsButton
             }
         }
     }
@@ -373,7 +596,14 @@ struct MeetingDetailView: View {
                     Text("Nothing in this transcript matches “\(query)”.")
                         .foregroundStyle(.secondary)
                 } else {
+                    let canSeekAudio = !audioPlaybackState.sources.isEmpty && !app.recording.isActive
+                    let playbackActive = audioPlaybackState.isCurrentSource(app: app)
+                        && (app.audioPlayback.isPlaying || app.audioPlayback.currentTime > 0)
+                    let playbackTime = audioPlaybackState.meetingTime(app: app)
                     ForEach(matches) { match in
+                        let isActiveTurn = playbackActive
+                            && match.turn.start <= playbackTime
+                            && playbackTime < max(match.turn.end, match.turn.start + 0.5)
                         TranscriptTurnRow(
                             turn: match.turn,
                             turnIndex: match.turnIndex,
@@ -381,6 +611,15 @@ struct MeetingDetailView: View {
                             presentationContext: speakerPresentationContext,
                             query: query,
                             correctionAvailability: correctionAvailability,
+                            isCurrentlyPlaying: isActiveTurn,
+                            onSeek: canSeekAudio ? {
+                                Task {
+                                    await audioPlaybackState.seekAndPlay(
+                                        to: match.turn.start,
+                                        app: app
+                                    )
+                                }
+                            } : nil,
                             correct: {
                                 presentCorrection(
                                     revision: revision,
@@ -411,7 +650,18 @@ struct MeetingDetailView: View {
                         .foregroundStyle(.secondary)
                 }
                 .padding(.vertical, Steno.Space.s)
+                if failedParakeetJob == nil, duration != nil,
+                   MeetingActionPolicy.canRetranscribe(status: currentMeeting?.status),
+                   MeetingJobPresentation.make(jobs) == nil {
+                    transcriptionModelsButton
+                }
             }
+        }
+    }
+
+    private var transcriptionModelsButton: some View {
+        Button("Transcription models", systemImage: "waveform.and.mic") {
+            router.openSettings(.transcriptionModels)
         }
     }
 
@@ -611,12 +861,7 @@ struct MeetingDetailView: View {
             inspectorWasAlreadyPresented: inspectorWasAlreadyPresented
         )
         inspectorPresentation = presentation
-        // On compact-width iPhone the adaptive inspector rebuilds this
-        // navigation detail while it is appearing. Keep the draft readable
-        // there and let the visible inspector button open notes explicitly.
-        if shouldOpenInspector, sizeClass != .compact {
-            shouldPresentDraftInspector = true
-        }
+        if shouldOpenInspector { shouldPresentDraftInspector = true }
     }
 
     private func observeMeeting() async {
@@ -659,7 +904,18 @@ struct MeetingDetailView: View {
         duration = nil
         jobs = []
         didLoad = false
-        query = ""
+        if reportPreferences.meetingID != meetingID {
+            query = ""
+            isTranscriptSearchPresented = false
+            transcriptSearchFocusPending = false
+            transcriptSearchIsFocused = false
+            detailPane = .transcript
+            isShowingLanguageModels = false
+            reportPreferences.selectMeeting(
+                meetingID,
+                defaultEndpoint: textModels.selectedEndpoint?.snapshot
+            )
+        }
         isShowingMeetingTransfer = false
         diarizationState = .unavailable
         isRequestingDiarization = false
@@ -914,6 +1170,8 @@ private struct MeetingActionsMenu: View {
     let movePolicy: IOSSidebarMeetingActionPolicy
     let canRetranscribe: Bool
     let canDelete: Bool
+    let canFindInTranscript: Bool
+    let findInTranscript: () -> Void
     let prepareBrief: (() -> Void)?
     let share: (() -> Void)?
     let move: (FolderID?) -> Void
@@ -922,6 +1180,11 @@ private struct MeetingActionsMenu: View {
 
     var body: some View {
         Menu {
+            Button("Find in transcript", systemImage: "magnifyingglass", action: findInTranscript)
+                .disabled(!canFindInTranscript)
+
+            Divider()
+
             if let prepareBrief {
                 Button("Prepare brief…", systemImage: "sparkles", action: prepareBrief)
             }
@@ -954,6 +1217,90 @@ private struct MeetingActionsMenu: View {
             Image(systemName: "ellipsis.circle")
                 .accessibilityLabel("Meeting actions")
         }
+    }
+}
+
+private struct TranscriptFindShortcut: UIViewRepresentable {
+    let isEnabled: Bool
+    let action: () -> Void
+
+    func makeUIView(context: Context) -> TranscriptFindShortcutView {
+        let view = TranscriptFindShortcutView()
+        view.isUserInteractionEnabled = false
+        view.accessibilityElementsHidden = true
+        return view
+    }
+
+    func updateUIView(_ view: TranscriptFindShortcutView, context: Context) {
+        view.update(action: isEnabled ? action : nil)
+    }
+
+    static func dismantleUIView(_ view: TranscriptFindShortcutView, coordinator: ()) {
+        view.update(action: nil)
+    }
+}
+
+private final class TranscriptFindShortcutView: UIView {
+    private static var windowKey: UInt8 = 0
+
+    private weak var registeredWindow: UIWindow?
+    private weak var commandOwner: UIViewController?
+    private var action: (() -> Void)?
+    private lazy var command: UIKeyCommand = {
+        let command = UIKeyCommand(
+            input: "f", modifierFlags: .command, action: #selector(UIViewController.stenoFindInTranscript)
+        )
+        // The system Find command can otherwise take precedence in this window.
+        command.wantsPriorityOverSystemBehavior = true
+        return command
+    }()
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        reconcileRegistration()
+    }
+
+    func update(action: (() -> Void)?) {
+        self.action = action
+        reconcileRegistration()
+    }
+
+    private func reconcileRegistration() {
+        let owner = window?.rootViewController
+        if window !== registeredWindow || owner !== commandOwner || action == nil {
+            unregister()
+        }
+        guard action != nil, registeredWindow == nil, let window, let owner else { return }
+        Self.registeredView(in: window)?.unregister()
+        objc_setAssociatedObject(window, &Self.windowKey, self, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        registeredWindow = window
+        commandOwner = owner
+        owner.addKeyCommand(command)
+    }
+
+    private func unregister() {
+        commandOwner?.removeKeyCommand(command)
+        if let registeredWindow, Self.registeredView(in: registeredWindow) === self {
+            objc_setAssociatedObject(registeredWindow, &Self.windowKey, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        }
+        registeredWindow = nil
+        commandOwner = nil
+    }
+
+    private static func registeredView(in window: UIWindow) -> TranscriptFindShortcutView? {
+        objc_getAssociatedObject(window, &windowKey) as? TranscriptFindShortcutView
+    }
+
+    static func perform(in window: UIWindow) {
+        guard window.isKeyWindow, window.rootViewController?.presentedViewController == nil else { return }
+        registeredView(in: window)?.action?()
+    }
+}
+
+extension UIViewController {
+    @objc fileprivate func stenoFindInTranscript(_ command: UIKeyCommand) {
+        guard let window = viewIfLoaded?.window else { return }
+        TranscriptFindShortcutView.perform(in: window)
     }
 }
 
@@ -1338,6 +1685,8 @@ struct TranscriptTurnRow: View {
     var presentationContext: SpeakerPresentationContext = .empty
     var query: String = ""
     var correctionAvailability: TranscriptCorrectionAvailability = .available
+    var isCurrentlyPlaying: Bool = false
+    var onSeek: (() -> Void)?
     var correct: (() -> Void)?
 
     var body: some View {
@@ -1350,9 +1699,7 @@ struct TranscriptTurnRow: View {
         IOSTranscriptRowLayout(
             axis: IOSAdaptiveStackAxis.axis(for: dynamicTypeSize)
         ) {
-            Text(timestamp(turn.start))
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.tertiary)
+            timestampView
         } content: {
             HStack(alignment: .top, spacing: Steno.Space.s) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -1402,7 +1749,39 @@ struct TranscriptTurnRow: View {
                 }
             }
         }
-        .padding(.vertical, 6)
+        .padding(.horizontal, isCurrentlyPlaying ? 10 : 0)
+        .padding(.vertical, 8)
+        .background {
+            if isCurrentlyPlaying {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Steno.Colors.brand.opacity(0.08))
+            }
+        }
+        .animation(.easeInOut(duration: 0.18), value: isCurrentlyPlaying)
+    }
+
+    @ViewBuilder
+    private var timestampView: some View {
+        let label = timestamp(turn.start)
+        if let onSeek {
+            Button(action: onSeek) {
+                Text(label)
+                    .font(.caption.monospacedDigit().weight(isCurrentlyPlaying ? .semibold : .regular))
+                    .foregroundStyle(isCurrentlyPlaying ? Steno.Colors.brand : .secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(
+                        isCurrentlyPlaying ? Steno.Colors.brand.opacity(0.14) : Color.clear,
+                        in: Capsule()
+                    )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Play from \(label)")
+        } else {
+            Text(label)
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.tertiary)
+        }
     }
 
     /// Marks the search term inside the line instead of only filtering to it,

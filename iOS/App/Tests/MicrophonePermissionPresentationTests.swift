@@ -31,9 +31,9 @@ struct MicrophonePermissionPresentationTests {
         )
     }
 
-    @Test("recording permission refresh is read-only and observable")
+    @Test("a stop during microphone permission does not finalize or exit preparation")
     @MainActor
-    func recordingPermissionRefresh() async throws {
+    func stopDuringMicrophonePermission() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("StenoPermissionTests-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -45,10 +45,12 @@ struct MicrophonePermissionPresentationTests {
             providers: [:],
             locale: Locale(identifier: "de-DE")
         )
-        let systemStatus = PermissionStatusSource(.denied)
+        let systemStatus = PermissionStatusSource(.notDetermined)
+        let request = ControlledPermissionRequest()
         let model = RecordingModel(
             session: AudioSessionController(),
-            microphonePermissionStatus: { systemStatus.value }
+            microphonePermissionStatus: { systemStatus.value },
+            microphonePermissionRequest: { await request.request() }
         )
         model.attach(
             runtime: PipelineRuntime(
@@ -61,10 +63,22 @@ struct MicrophonePermissionPresentationTests {
             )
         )
 
-        await model.start(
-            locale: Locale(identifier: "de-DE"),
-            languageWasChosenExplicitly: true
-        )
+        let start = Task {
+            await model.start(
+                locale: Locale(identifier: "de-DE"),
+                languageWasChosenExplicitly: true
+            )
+        }
+        await request.waitUntilEntered()
+
+        #expect(model.isActive)
+        #expect(!model.canStop)
+        #expect(await model.stop() == nil)
+        #expect(model.state == .preparing)
+        #expect(try await library.listMeetings().isEmpty)
+
+        await request.deny()
+        await start.value
 
         #expect(model.microphonePermission == .denied)
         #expect(model.state == .failed(RecordingModel.microphoneDeniedMessage))
@@ -100,5 +114,24 @@ private final class PermissionStatusSource {
 
     init(_ value: RecordPermissionStatus) {
         self.value = value
+    }
+}
+
+private actor ControlledPermissionRequest {
+    private var continuation: CheckedContinuation<RecordPermissionStatus, Never>?
+
+    func request() async -> RecordPermissionStatus {
+        await withCheckedContinuation { continuation = $0 }
+    }
+
+    func waitUntilEntered() async {
+        while continuation == nil {
+            await Task.yield()
+        }
+    }
+
+    func deny() {
+        continuation?.resume(returning: .denied)
+        continuation = nil
     }
 }
