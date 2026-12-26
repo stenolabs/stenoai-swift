@@ -126,7 +126,7 @@ struct MeetingReportsPresentation: Equatable {
     private(set) var needsPreflightRefresh = false
     private(set) var hasReconciledSnapshot = false
     private var selectionWasManual = false
-    private var snapshotFailureIsCurrent = false
+    private(set) var hasSnapshotFailure = false
     private let failureLedger: TemplateRenderPinsFailureObservationLedger
 
     init(
@@ -159,7 +159,7 @@ struct MeetingReportsPresentation: Equatable {
         isStarting = true
         errorMessage = nil
         needsPreflightRefresh = false
-        snapshotFailureIsCurrent = false
+        hasSnapshotFailure = false
         return true
     }
 
@@ -168,7 +168,7 @@ struct MeetingReportsPresentation: Equatable {
         recordPendingJob(job)
         errorMessage = nil
         needsPreflightRefresh = false
-        snapshotFailureIsCurrent = false
+        hasSnapshotFailure = false
         selectionWasManual = false
     }
 
@@ -177,19 +177,19 @@ struct MeetingReportsPresentation: Equatable {
         clearPendingJob()
         errorMessage = message
         needsPreflightRefresh = false
-        snapshotFailureIsCurrent = false
+        hasSnapshotFailure = false
     }
 
     mutating func snapshotFailed(_ message: String) {
         errorMessage = message
         needsPreflightRefresh = false
-        snapshotFailureIsCurrent = true
+        hasSnapshotFailure = true
     }
 
     mutating func actionFailed(_ message: String) {
         errorMessage = message
         needsPreflightRefresh = false
-        snapshotFailureIsCurrent = false
+        hasSnapshotFailure = false
     }
 
     mutating func reconcile(
@@ -198,9 +198,9 @@ struct MeetingReportsPresentation: Equatable {
     ) {
         let isInitialSnapshot = !hasReconciledSnapshot
         hasReconciledSnapshot = true
-        if snapshotFailureIsCurrent {
+        if hasSnapshotFailure {
             errorMessage = nil
-            snapshotFailureIsCurrent = false
+            hasSnapshotFailure = false
         }
         reports = newReports
         if let selectedRunID,
@@ -217,7 +217,7 @@ struct MeetingReportsPresentation: Equatable {
             errorMessage = failed.errorMessage
                 ?? String(localized: "Generate the summary again to confirm the current inputs.")
             needsPreflightRefresh = true
-            snapshotFailureIsCurrent = false
+            hasSnapshotFailure = false
         }
 
         guard let pendingJobID,
@@ -234,7 +234,7 @@ struct MeetingReportsPresentation: Equatable {
         case .finished:
             errorMessage = nil
             needsPreflightRefresh = false
-            snapshotFailureIsCurrent = false
+            hasSnapshotFailure = false
             if reports.contains(where: { $0.runID == expectedRunID }) {
                 if !selectionWasManual {
                     selectedRunID = expectedRunID
@@ -250,12 +250,12 @@ struct MeetingReportsPresentation: Equatable {
             needsPreflightRefresh = pending.failureReason == .templateRenderInputChanged
                 || pending.failureReason == .templateRenderPinsRequired
                 || pending.failureReason == .textModelEndpointConfigurationIncomplete
-            snapshotFailureIsCurrent = false
+            hasSnapshotFailure = false
         case .cancelled:
             clearPendingJob()
             errorMessage = nil
             needsPreflightRefresh = false
-            snapshotFailureIsCurrent = false
+            hasSnapshotFailure = false
         }
         adoptActiveJobIfAvailable(in: jobs)
     }

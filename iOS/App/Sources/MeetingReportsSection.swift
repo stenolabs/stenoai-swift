@@ -8,6 +8,7 @@ import UIKit
 struct MeetingReportsSection: View {
     @Environment(AppModel.self) private var app
     @Environment(TextModelSettings.self) private var textModels
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     let meetingID: MeetingID
     let review: MeetingReviewData?
@@ -28,10 +29,17 @@ struct MeetingReportsSection: View {
     @State private var identity = ViewIdentityGeneration<MeetingID>()
     @State private var shareDisclosure = ReportShareDisclosureState()
     @State private var externalConfirmation: ExternalConfirmation?
+    @State private var showsGenerationOptions = false
 
     private static let readableWidth: CGFloat = 720
 
+    private enum GenerationTrigger {
+        case options
+        case retry
+    }
+
     private struct ExternalConfirmation {
+        let trigger: GenerationTrigger
         let request: MeetingReportGenerationRequest
         let modelID: String
         let notice: LocalizedExternalModelNotice
@@ -53,6 +61,7 @@ struct MeetingReportsSection: View {
             preflightError = nil
             informationMessage = nil
             externalConfirmation = nil
+            showsGenerationOptions = false
             shareDisclosure.discardRequests(notMatching: meetingID)
             await refresh(token)
         }
@@ -101,11 +110,38 @@ struct MeetingReportsSection: View {
 
     @ViewBuilder
     private var reportRows: some View {
-        formatPicker
-        modelPicker
-        Button("Configure API connection", systemImage: "network", action: showLanguageModels)
-            .accessibilityIdentifier("meeting-configure-api")
+        if let report = presentation.shownReport {
+            reportContent(report)
+            if !presentation.isPending {
+                DisclosureGroup(isExpanded: $showsGenerationOptions) {
+                    generationOptions
+                        .padding(.top, Steno.Space.s)
+                } label: {
+                    Text("Create another report")
+                        .accessibilityIdentifier("meeting-report-generation-options")
+                }
+                .frame(maxWidth: Self.readableWidth, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .center)
+            }
+        } else {
+            if !presentation.isPending {
+                Text("No summary yet.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            reportActivity
+            if presentation.isPending {
+                Text("You can leave this meeting and return later.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } else {
+                generationOptions
+            }
+        }
+    }
 
+    @ViewBuilder
+    private var reportActivity: some View {
         if let errorMessage = presentation.errorMessage {
             HStack(alignment: .firstTextBaseline, spacing: Steno.Space.s) {
                 reportMessage(
@@ -114,72 +150,119 @@ struct MeetingReportsSection: View {
                     color: Steno.Colors.error
                 )
                 Spacer(minLength: Steno.Space.s)
-                if !presentation.hasReconciledSnapshot {
-                    Button("Try again") {
-                        retryInitialLoad()
+                if !presentation.isPending,
+                   presentation.hasSnapshotFailure
+                    || (presentation.shownReport != nil && currentPreflightError != nil)
+                {
+                    Button("Try again", action: retryInitialLoad)
+                        .buttonStyle(.borderless)
+                        .accessibilityIdentifier("meeting-report-retry-load")
+                } else if presentation.shownReport != nil, canRequestGeneration {
+                    generationButton(trigger: .retry) {
+                        Text(preferences.format.generationTitle)
                     }
-                    .controlSize(.small)
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("meeting-report-retry-generation")
                 }
             }
         }
 
-        if presentation.isPending, let informationMessage {
-            reportMessage(
-                informationMessage,
-                systemImage: "info.circle",
-                color: Color(uiColor: .secondaryLabel)
-            )
+        if presentation.isPending {
+            VStack(alignment: .leading, spacing: Steno.Space.xs) {
+                HStack(spacing: Steno.Space.s) {
+                    ProgressView()
+                        .accessibilityHidden(true)
+                    Text((pendingFormat ?? preferences.format).progressTitle)
+                        .font(.callout)
+                        .accessibilityIdentifier("meeting-report-generation-progress")
+                    Spacer(minLength: Steno.Space.s)
+                    if presentation.pendingJobID != nil {
+                        Button("Cancel", role: .cancel, action: cancel)
+                            .buttonStyle(.borderless)
+                            .accessibilityIdentifier("meeting-report-cancel-generation")
+                    }
+                }
+                if presentation.pendingJobID != nil {
+                    Text(endpointDisplay.modelLabel)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                if let informationMessage {
+                    reportMessage(
+                        informationMessage,
+                        systemImage: "info.circle",
+                        color: Color(uiColor: .secondaryLabel)
+                    )
+                }
+            }
         }
+    }
 
-        if let speakerHint = viewState.speakerHint {
-            reportMessage(
-                String(localized: speakerHint),
-                systemImage: "person.crop.circle.badge.questionmark",
-                color: Color(uiColor: .secondaryLabel)
-            )
-        }
+    private var generationOptions: some View {
+        VStack(alignment: .leading, spacing: Steno.Space.s) {
+            formatPicker
+            if !needsAPIConnection {
+                modelPicker
+            }
 
-        if let message = blockingMessage {
-            HStack(alignment: .firstTextBaseline, spacing: Steno.Space.s) {
+            if let message = blockingMessage {
                 reportMessage(
                     message,
                     systemImage: "info.circle",
                     color: Color(uiColor: .secondaryLabel)
                 )
-                Spacer(minLength: Steno.Space.s)
-                if hasTranscript,
-                   currentPreflightError != nil,
-                   shouldShowPreflightRetry
-                {
-                    Button("Try again") {
-                        retryInitialLoad()
-                    }
-                    .controlSize(.small)
+                if hasTranscript, currentPreflightError != nil, shouldShowPreflightRetry {
+                    Button("Try again", action: retryInitialLoad)
+                        .buttonStyle(.borderless)
                 }
             }
-        }
 
-        if let externalNoticeError {
-            reportMessage(
-                externalNoticeError,
-                systemImage: "exclamationmark.triangle",
-                color: Steno.Colors.error
-            )
-        }
+            if let externalNoticeError {
+                reportMessage(
+                    externalNoticeError,
+                    systemImage: "exclamationmark.triangle",
+                    color: Steno.Colors.error
+                )
+            }
 
-        generationControls
-
-        if let report = presentation.shownReport {
-            reportContent(report)
-        } else if presentation.isPending {
-            Text("You can leave this meeting and return later.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-        } else {
-            Text("No summary yet.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
+            if needsAPIConnection {
+                configureAPIButton
+                    .buttonStyle(.borderedProminent)
+            } else {
+                if let speakerHint = viewState.speakerHint {
+                    reportMessage(
+                        String(localized: speakerHint),
+                        systemImage: "person.crop.circle.badge.questionmark",
+                        color: Color(uiColor: .secondaryLabel)
+                    )
+                }
+                generationButton(trigger: .options) {
+                    Label(viewState.actionTitle, systemImage: "doc.badge.gearshape")
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!canRequestGeneration)
+                .accessibilityIdentifier("meeting-report-generate")
+                configureAPIButton
+                    .buttonStyle(.borderless)
+            }
         }
+    }
+
+    private var configureAPIButton: some View {
+        Button("Configure API connection", systemImage: "network", action: showLanguageModels)
+            .accessibilityIdentifier("meeting-configure-api")
+    }
+
+    private var needsAPIConnection: Bool {
+        guard hasTranscript, textModels.endpoints.isEmpty else { return false }
+        return !MeetingReportsAvailabilityPresentation(appleAvailability).canGenerate
+    }
+
+    private var canRequestGeneration: Bool {
+        viewState.canGenerate
+            && presentation.canBeginGeneration
+            && currentPreflight != nil
+            && externalNoticeError == nil
     }
 
     private var hasCurrentIdentity: Bool {
@@ -212,57 +295,80 @@ struct MeetingReportsSection: View {
         return preflightError
     }
 
-    private var externalConfirmationIsPresented: Binding<Bool> {
+    private func generationButton<Label: View>(
+        trigger: GenerationTrigger,
+        @ViewBuilder label: () -> Label
+    ) -> some View {
+        Button {
+            requestGeneration(trigger: trigger)
+        } label: {
+            label()
+        }
+        .alert(
+            "External model",
+            isPresented: externalConfirmationIsPresented(for: trigger),
+            presenting: externalConfirmation(for: trigger)
+        ) { confirmation in
+            Button("Cancel", role: .cancel) {}
+            Button("Send and generate") {
+                generate(confirmation.request)
+            }
+        } message: { confirmation in
+            Text(
+                confirmation.notice.text + "\n\n"
+                    + String(localized: "Model: \(confirmation.modelID)") + "\n"
+                    + String(localized: "Format") + " · " + String(localized: confirmation.request.format.title)
+            )
+        }
+    }
+
+    private func externalConfirmation(for trigger: GenerationTrigger) -> ExternalConfirmation? {
+        guard let externalConfirmation, externalConfirmation.trigger == trigger else { return nil }
+        return externalConfirmation
+    }
+
+    private func externalConfirmationIsPresented(for trigger: GenerationTrigger) -> Binding<Bool> {
         Binding(
-            get: { externalConfirmation != nil },
-            set: { if !$0 { externalConfirmation = nil } }
+            get: { externalConfirmation(for: trigger) != nil },
+            set: { isPresented in
+                if !isPresented, externalConfirmation(for: trigger) != nil {
+                    externalConfirmation = nil
+                }
+            }
         )
     }
 
     private var shouldShowPreflightRetry: Bool {
-        presentation.hasReconciledSnapshot
-            || presentation.errorMessage == nil
+        presentation.errorMessage == nil
+            || (presentation.hasReconciledSnapshot && presentation.shownReport == nil)
     }
 
     private var modelPicker: some View {
-        Group {
-            if presentation.pendingJobID != nil {
-                LabeledContent("Language model", value: endpointDisplay.modelLabel)
-            } else {
-                Picker("Language model", selection: selectedEndpointID) {
-                    Text("Apple Intelligence (on device)").tag(UUID?.none)
-                    if let unavailableSelection {
-                        Text(unavailableSelection.name).tag(Optional(unavailableSelection.id))
-                            .disabled(true)
-                    }
-                    ForEach(textModels.endpoints, id: \.id) { endpoint in
-                        Text("\(endpoint.name) (\(endpoint.hosting.displayName))")
-                            .tag(Optional(endpoint.id))
-                    }
-                }
+        Picker("Language model", selection: selectedEndpointID) {
+            Text("Apple Intelligence (on device)").tag(UUID?.none)
+            if let unavailableSelection {
+                Text(unavailableSelection.name).tag(Optional(unavailableSelection.id))
+                    .disabled(true)
+            }
+            ForEach(textModels.endpoints, id: \.id) { endpoint in
+                Text("\(endpoint.name) (\(endpoint.hosting.displayName))")
+                    .tag(Optional(endpoint.id))
             }
         }
-        .disabled(presentation.isPending)
+        .accessibilityIdentifier("meeting-report-model")
     }
 
     private var pendingFormat: MeetingReportFormat? {
         MeetingReportFormat(templateID: presentation.pendingTemplateID)
     }
 
-    @ViewBuilder
     private var formatPicker: some View {
-        if presentation.pendingJobID == nil {
-            Picker("Format", selection: $preferences.format) {
-                ForEach(MeetingReportFormat.allCases, id: \.self) { format in
-                    Text(format.title).tag(format)
-                }
-            }
-            .disabled(presentation.isPending)
-        } else if let pendingFormat {
-            LabeledContent("Format") {
-                Text(pendingFormat.title)
+        Picker("Format", selection: $preferences.format) {
+            ForEach(MeetingReportFormat.allCases, id: \.self) { format in
+                Text(format.title).tag(format)
             }
         }
+        .accessibilityIdentifier("meeting-report-format")
     }
 
     private var selectedEndpointID: Binding<UUID?> {
@@ -276,104 +382,72 @@ struct MeetingReportsSection: View {
         )
     }
 
-    private var generationControls: some View {
-        VStack(alignment: .leading, spacing: Steno.Space.s) {
-            Button {
-                requestGeneration()
-            } label: {
-                if presentation.isStarting {
-                    ProgressView()
-                } else {
-                    Label(
-                        viewState.actionTitle,
-                        systemImage: "doc.badge.gearshape"
-                    )
-                }
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(
-                !viewState.canGenerate
-                    || !presentation.canBeginGeneration
-                    || currentPreflight == nil
-                    || externalNoticeError != nil
-            )
-            .alert(
-                "External model",
-                isPresented: externalConfirmationIsPresented,
-                presenting: externalConfirmation
-            ) { confirmation in
-                Button("Cancel", role: .cancel) {}
-                Button("Send and generate") {
-                    generate(confirmation.request)
-                }
-            } message: { confirmation in
-                Text(
-                    confirmation.notice.text + "\n\n"
-                        + String(localized: "Model: \(confirmation.modelID)") + "\n"
-                        + String(localized: "Format") + " · " + String(localized: confirmation.request.format.title)
-                )
-            }
-
-            if presentation.pendingJobID != nil {
-                HStack(spacing: Steno.Space.s) {
-                    ProgressView()
-                    Text(pendingFormat?.progressTitle ?? "Generating…")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                    Spacer(minLength: Steno.Space.s)
-                    Button("Cancel", role: .cancel) {
-                        cancel()
-                    }
-                }
-            }
-        }
-    }
-
     private func reportContent(_ report: StoredTemplateResult) -> some View {
-        VStack(alignment: .leading, spacing: Steno.Space.l) {
-            HStack(alignment: .firstTextBaseline, spacing: Steno.Space.s) {
+        VStack(alignment: .leading, spacing: Steno.Space.m) {
+            VStack(alignment: .leading, spacing: Steno.Space.xs) {
                 Text(provenanceLabel(report))
-                    .font(.caption)
+                    .font(.footnote)
                     .foregroundStyle(.secondary)
-                Spacer(minLength: Steno.Space.s)
+                    .accessibilityIdentifier("meeting-report-provenance")
+
                 if presentation.reports.count > 1 {
                     versionMenu
+                        .font(.callout)
                 }
             }
+
+            reportActivity
 
             MarkdownLiteView(markdown: report.result.markdown)
 
-            HStack(spacing: Steno.Space.l) {
-                Button {
-                    UIPasteboard.general.string = MeetingReportsViewState
-                        .copyText(
-                            for: presentation.shownReport,
-                            unrecordedTracks: unrecordedTracks
-                        )
-                } label: {
-                    Label("Copy", systemImage: "doc.on.doc")
-                }
-
-                if let payload = MeetingReportsViewState.sharePayload(
-                    for: presentation.shownReport,
-                    unrecordedTracks: unrecordedTracks
-                ) {
-                    Button {
-                        shareDisclosure.request(
-                            payload,
-                            meetingID: meetingID,
-                            disclosureSeen: ReportShareDisclosureStore()
-                                .hasSeenDisclosure
-                        )
-                    } label: {
-                        Label("Share", systemImage: "square.and.arrow.up")
-                    }
-                }
+            let actionLayout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: Steno.Space.xs))
+                : AnyLayout(HStackLayout(spacing: Steno.Space.m))
+            actionLayout {
+                reportActions(report)
             }
+            .buttonStyle(.borderless)
+            .font(.callout)
+            .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: Self.readableWidth, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .center)
         .padding(.vertical, Steno.Space.xs)
+    }
+
+    @ViewBuilder
+    private func reportActions(_ report: StoredTemplateResult) -> some View {
+        Button {
+            UIPasteboard.general.string = MeetingReportsViewState.copyText(
+                for: report,
+                unrecordedTracks: unrecordedTracks
+            )
+        } label: {
+            Label("Copy", systemImage: "doc.on.doc")
+                .labelStyle(.titleAndIcon)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("meeting-report-copy")
+
+        if let payload = MeetingReportsViewState.sharePayload(
+            for: report,
+            unrecordedTracks: unrecordedTracks
+        ) {
+            Button {
+                shareDisclosure.request(
+                    payload,
+                    meetingID: meetingID,
+                    disclosureSeen: ReportShareDisclosureStore().hasSeenDisclosure
+                )
+            } label: {
+                Label("Share", systemImage: "square.and.arrow.up")
+                    .labelStyle(.titleAndIcon)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("meeting-report-share")
+        }
     }
 
     private var versionMenu: some View {
@@ -392,8 +466,11 @@ struct MeetingReportsSection: View {
             }
         } label: {
             Label("Versions", systemImage: "clock.arrow.circlepath")
-                .font(.caption)
+                .labelStyle(.titleAndIcon)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
         }
+        .accessibilityIdentifier("meeting-report-versions")
     }
 
     private var shareDisclosureIsPresented: Binding<Bool> {
@@ -523,7 +600,7 @@ struct MeetingReportsSection: View {
         MeetingReportsPresentation.versionLabel(report)
     }
 
-    private func requestGeneration() {
+    private func requestGeneration(trigger: GenerationTrigger) {
         guard isCurrentMeeting(),
               viewState.canGenerate,
               presentation.canBeginGeneration,
@@ -542,6 +619,7 @@ struct MeetingReportsSection: View {
         }
         do {
             externalConfirmation = ExternalConfirmation(
+                trigger: trigger,
                 request: request,
                 modelID: endpoint.modelID,
                 notice: try externalNotice(for: endpoint, preflight: preflight)

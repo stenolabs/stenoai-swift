@@ -103,6 +103,27 @@ struct StenoCommandStateTests {
         #expect(selectedMeeting.canFindInTranscript)
     }
 
+    @Test("find in transcript requires an available detail and yields to sidebar search")
+    @MainActor
+    func findInTranscriptRequiresAvailableDetail() {
+        let model = AppModel()
+        let router = NavigationRouter()
+        let meetingID = MeetingID(rawValue: UUID())
+        let hostID = UUID()
+        router.select(.meeting(meetingID))
+
+        #expect(!StenoCommandState(model: model, router: router).canFindInTranscript)
+        router.updateTranscriptSearchHost(UUID(), meetingID: MeetingID(rawValue: UUID()))
+        #expect(!StenoCommandState(model: model, router: router).canFindInTranscript)
+
+        router.updateTranscriptSearchHost(hostID, meetingID: meetingID)
+        router.updateTranscriptSearchHost(UUID(), meetingID: nil)
+        #expect(StenoCommandState(model: model, router: router).canFindInTranscript)
+
+        router.isSidebarSearchPresented = true
+        #expect(!StenoCommandState(model: model, router: router).canFindInTranscript)
+    }
+
     @Test("find in transcript targets only the focused window router")
     @MainActor
     func findInTranscriptTargetsFocusedRouter() {

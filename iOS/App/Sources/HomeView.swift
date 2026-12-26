@@ -84,8 +84,10 @@ struct HomeView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            Divider()
-            transcriptionSetupButton
+            if app.isReady {
+                Divider()
+                transcriptionSetup
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(sizeClass == .regular ? 24 : 16)
@@ -108,54 +110,85 @@ struct HomeView: View {
         }
     }
 
+    private var transcriptionSetup: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if app.language.available.isEmpty {
+                if usesAppleTranscription {
+                    Text("No Apple transcription languages available")
+                        .font(.callout.weight(.semibold))
+                }
+                Text("You can record microphone audio without choosing a language.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("Transcription language")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Text(app.language.selectedDisplayName)
+                    .font(.callout.weight(.semibold))
+
+                let languageNeedsConfirmation =
+                    !app.language.recordingSelection.effectiveLocaleWasChosenExplicitly
+                if languageNeedsConfirmation {
+                    Text("Language not confirmed")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                if needsAppleSpeechModel {
+                    Text("Apple speech model not installed")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Text("You can record microphone audio without the Apple speech model.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                } else if languageNeedsConfirmation {
+                    Text("You can record microphone audio without choosing a language.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if showsTranscriptionSetupLink {
+                transcriptionSetupButton
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var showsTranscriptionSetupLink: Bool {
+        !isStartingRecording && (
+            (app.canChangeLanguage && !app.language.available.isEmpty)
+                || app.models.isInstalling
+                || app.diarizationModels.isInstalling
+        )
+    }
+
     private var transcriptionSetupButton: some View {
         Button {
             router.select(.readiness)
         } label: {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Transcription language")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                    if app.language.available.isEmpty {
-                        Text("Language selection unavailable")
-                            .font(.callout.weight(.semibold))
-                            .foregroundStyle(.primary)
-                    } else {
-                        Text(app.language.selectedDisplayName)
-                            .font(.callout.weight(.semibold))
-                            .foregroundStyle(.primary)
-                        if !app.language.recordingSelection.effectiveLocaleWasChosenExplicitly {
-                            Label("Language not confirmed", systemImage: "exclamationmark.circle")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                        if needsAppleSpeechModel {
-                            Label("Apple speech model not installed", systemImage: "arrow.down.circle")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
+            HStack(spacing: 8) {
+                Text("Audio readiness")
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(Steno.Colors.brand)
                     .accessibilityHidden(true)
             }
+            .font(.subheadline.weight(.semibold))
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityHint(Text("Open audio readiness"))
+        .buttonStyle(.borderless)
+        .tint(.primary)
         .accessibilityIdentifier("home-transcription-setup")
     }
 
-    private var needsAppleSpeechModel: Bool {
+    private var usesAppleTranscription: Bool {
         let plan = app.currentTranscriptionPlan()
-        return (plan.liveProviderID == .apple || plan.finalProviderID == .apple)
-            && app.models.isReady(for: app.language.locale) == false
+        return plan.liveProviderID == .apple || plan.finalProviderID == .apple
+    }
+
+    private var needsAppleSpeechModel: Bool {
+        usesAppleTranscription && app.models.isReady(for: app.language.locale) == false
     }
 
     private var recordingButton: some View {
@@ -225,17 +258,10 @@ struct HomeView: View {
 
     private func library(_ recent: [Meeting]) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Library")
-                    .font(.system(.title2, design: .serif, weight: .semibold))
-                    .accessibilityAddTraits(.isHeader)
-                if !recent.isEmpty {
-                    Text("Recent meetings")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .padding(.bottom, 12)
+            Text("Recent meetings")
+                .font(.system(.title2, design: .serif, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
+                .padding(.bottom, 12)
 
             Divider()
 

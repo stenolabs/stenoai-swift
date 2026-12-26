@@ -120,7 +120,8 @@ struct MeetingSidebarView: View {
     }
 
     private var navigationContent: some View {
-        List(selection: $selection) {
+        @Bindable var router = router
+        return List(selection: $selection) {
             Section {
                 NavigationLink(value: SidebarItem.home) {
                     Label("Home", systemImage: "house")
@@ -231,7 +232,12 @@ struct MeetingSidebarView: View {
         }
         .listStyle(.sidebar)
         .navigationTitle("StenoAI")
-        .searchable(text: $query, prompt: searchAllContent ? "Search All Content" : "Search Titles")
+        .searchable(
+            text: $query,
+            isPresented: $router.isSidebarSearchPresented,
+            prompt: searchAllContent ? "Search All Content" : "Search Titles"
+        )
+        .onDisappear { router.isSidebarSearchPresented = false }
         .safeAreaInset(edge: .top) {
             if isSearching {
                 VStack {

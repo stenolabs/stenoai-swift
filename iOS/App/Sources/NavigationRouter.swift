@@ -1,3 +1,4 @@
+import Foundation
 import Observation
 import StenoDomain
 
@@ -16,12 +17,27 @@ final class NavigationRouter {
     }
     private(set) var selectionRevision: UInt64 = 0
     var isInspectorPresented = false
+    var isSidebarSearchPresented = false
     var meetingActionAlert: MeetingActionAlert?
     private(set) var transcriptSearchFocusRequest: UInt64 = 0
+    private var transcriptSearchHost: (meetingID: MeetingID, id: UUID)?
 
     var selectedMeetingID: MeetingID? {
         guard case .meeting(let id) = selection else { return nil }
         return id
+    }
+
+    var canFocusTranscriptSearch: Bool {
+        guard let transcriptSearchHost else { return false }
+        return selectedMeetingID == transcriptSearchHost.meetingID && !isSidebarSearchPresented
+    }
+
+    func updateTranscriptSearchHost(_ id: UUID, meetingID: MeetingID?) {
+        if let meetingID, selectedMeetingID == meetingID {
+            transcriptSearchHost = (meetingID, id)
+        } else if transcriptSearchHost?.id == id {
+            transcriptSearchHost = nil
+        }
     }
 
     func select(_ item: SidebarItem) {

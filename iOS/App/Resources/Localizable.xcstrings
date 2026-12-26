@@ -68,6 +68,70 @@
         }
       }
     },
+    "Create another report": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Weitere Fassung erstellen"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "建立另一個版本"
+          }
+        }
+      }
+    },
+    "No Apple transcription languages available": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keine Apple-Transkriptionssprache verfügbar"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "沒有可用的 Apple 轉錄語言"
+          }
+        }
+      }
+    },
+    "You can record microphone audio without choosing a language.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Du kannst auch ohne Sprachauswahl aufnehmen."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "即使未選擇語言，仍可用麥克風錄音。"
+          }
+        }
+      }
+    },
+    "You can record microphone audio without the Apple speech model.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Du kannst auch ohne das Apple-Sprachmodell aufnehmen."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "即使沒有 Apple 語音模型，仍可用麥克風錄音。"
+          }
+        }
+      }
+    },
     "Format": {
       "localizations": {
         "de": {

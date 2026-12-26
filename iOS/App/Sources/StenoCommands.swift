@@ -14,6 +14,7 @@ struct StenoCommandState {
     let canStopRecording: Bool
     let canEditAnnotations: Bool
     let hasSelectedMeeting: Bool
+    let transcriptSearchIsAvailable: Bool
 
     init(
         libraryReady: Bool,
@@ -21,7 +22,8 @@ struct StenoCommandState {
         recordingReadyForNewRecording: Bool,
         canStopRecording: Bool? = nil,
         canEditAnnotations: Bool,
-        hasSelectedMeeting: Bool
+        hasSelectedMeeting: Bool,
+        transcriptSearchIsAvailable: Bool = true
     ) {
         self.libraryReady = libraryReady
         self.recordingState = recordingState
@@ -29,6 +31,7 @@ struct StenoCommandState {
         self.canStopRecording = canStopRecording ?? (recordingState == .recording)
         self.canEditAnnotations = canEditAnnotations
         self.hasSelectedMeeting = hasSelectedMeeting
+        self.transcriptSearchIsAvailable = transcriptSearchIsAvailable
     }
 
     @MainActor
@@ -39,7 +42,8 @@ struct StenoCommandState {
             recordingReadyForNewRecording: model.canStartRecording,
             canStopRecording: model.recording.canStop,
             canEditAnnotations: model.recording.canEditAnnotations,
-            hasSelectedMeeting: router?.selectedMeetingID != nil
+            hasSelectedMeeting: router?.selectedMeetingID != nil,
+            transcriptSearchIsAvailable: router?.canFocusTranscriptSearch == true
         )
     }
 
@@ -56,7 +60,7 @@ struct StenoCommandState {
     }
 
     var canFindInTranscript: Bool {
-        hasSelectedMeeting
+        hasSelectedMeeting && transcriptSearchIsAvailable
     }
 }
 
@@ -178,11 +182,9 @@ struct StenoCommands: Commands {
 
         CommandGroup(after: .textEditing) {
             Button("Find in Transcript") {
+                guard state.canFindInTranscript else { return }
                 actions.focusTranscriptSearch(in: router)
             }
-            // `.searchable` owns the native Cmd-F command on iPadOS. Adding
-            // a second SwiftUI shortcut here makes UIKit report duplicate
-            // `find:` commands and leaves dispatch undefined.
             .disabled(!state.canFindInTranscript)
         }
     }
