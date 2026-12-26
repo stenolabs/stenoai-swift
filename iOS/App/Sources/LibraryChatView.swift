@@ -4,7 +4,8 @@ import StenoLibrary
 import StenoPipeline
 import SwiftUI
 
-/// A question being written and the meetings it is about.
+/// The next question and the meetings it is about, kept when the view is
+/// rebuilt. A chat that is only open leaves no trace here.
 struct LibraryChatDraft: Equatable {
     var text = ""
     var scope: LibraryChatScope = .all
@@ -87,10 +88,8 @@ struct LibraryChatView: View {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button("Chat history", systemImage: "clock") { reloadHistory(); showHistory = true }
                     .disabled(isBusy)
-                Button("New Chat", systemImage: "square.and.pencil") {
-                    session = LibraryChatSession(title: String(localized: "Chat"))
-                    savedSession = nil
-                }.disabled(isBusy)
+                Button("New Chat", systemImage: "square.and.pencil") { startNewChat() }
+                    .disabled(isBusy)
             }
         }
         .task(id: app.runtimeSnapshot()?.generation) {
@@ -109,7 +108,11 @@ struct LibraryChatView: View {
             session.scope = draft.scope
             reloadHistory()
         }
-        .onChange(of: session.scope) { _, scope in draft.scope = scope }
+        .onChange(of: draft.text.isEmpty) { _, isEmpty in
+            // Text belongs to the chat it is written in. Once it is sent, the
+            // next chat starts with all meetings again.
+            draft.scope = isEmpty && savedSession != nil ? .all : session.scope
+        }
         .onDisappear { cancel() }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { cancel() }
@@ -230,9 +233,9 @@ struct LibraryChatView: View {
     private var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
             Menu {
-                Button("All meetings") { session.scope = .all }
+                Button("All meetings") { chooseScope(.all) }
                 ForEach(app.folders, id: \.id) { folder in
-                    Button(folder.name) { session.scope = .folder(folder.id) }
+                    Button(folder.name) { chooseScope(.folder(folder.id)) }
                 }
                 Button("Specific meetings") { showMeetings = true }
             } label: {
@@ -302,6 +305,17 @@ struct LibraryChatView: View {
         .padding(.bottom, 8)
     }
 
+    private func chooseScope(_ scope: LibraryChatScope) {
+        session.scope = scope
+        draft.scope = scope
+    }
+
+    private func startNewChat() {
+        session = LibraryChatSession(title: String(localized: "Chat"))
+        savedSession = nil
+        draft.scope = .all
+    }
+
     private var scopeTitle: String {
         switch session.scope {
         case .all: String(localized: "All meetings")
@@ -317,6 +331,7 @@ struct LibraryChatView: View {
                     Button(stored.title) {
                         session = stored
                         savedSession = stored
+                        draft.scope = draft.text.isEmpty ? .all : stored.scope
                         showHistory = false
                     }
                     .swipeActions {
@@ -325,8 +340,7 @@ struct LibraryChatView: View {
                                 try storage?.remove(stored)
                                 reloadHistory()
                                 if session.id == stored.id {
-                                    session = LibraryChatSession(title: String(localized: "Chat"))
-                                    savedSession = nil
+                                    startNewChat()
                                 }
                             } catch { errorMessage = String(localized: "The chat could not be deleted.") }
                         }
@@ -352,7 +366,7 @@ struct LibraryChatView: View {
             .environment(\.editMode, .constant(.active))
             .navigationTitle("Specific meetings")
             .toolbar {
-                Button("Done") { session.scope = .meetings(Array(scopedMeetingIDs)); showMeetings = false }
+                Button("Done") { chooseScope(.meetings(Array(scopedMeetingIDs))); showMeetings = false }
                     .disabled(scopedMeetingIDs.isEmpty)
             }
             .onAppear {
@@ -373,7 +387,7 @@ struct LibraryChatView: View {
             session.scope, folders: app.folders, meetings: app.meetings
         )
         if scope != session.scope {
-            session.scope = scope
+            chooseScope(scope)
             if savedSession != nil, !persist() { return }
         }
         guard !scope.requiresExplicitSelection else {
