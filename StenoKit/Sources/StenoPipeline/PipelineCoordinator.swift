@@ -110,6 +110,8 @@ public actor PipelineCoordinator {
     private var queueTask: Task<Void, Never>?
     private var activeTask: Task<Void, Error>?
     private var activeClaim: JobExecutionClaim?
+    /// The store may already call a job running that is not `activeClaim` yet.
+    private var isClaiming = false
     private var activeJobID: JobID?
     private var cancellationRequests: Set<JobID> = []
     private var stopping = false
@@ -357,7 +359,7 @@ public actor PipelineCoordinator {
                 // JobStore. Yield once so consumeQueue can publish its active
                 // phase, then make the cancellation decision from fresh state.
                 await Task.yield()
-                if isExecuting(jobID) { continue }
+                if isClaiming || isExecuting(jobID) { continue }
                 return
             }
             do {
@@ -402,7 +404,11 @@ public actor PipelineCoordinator {
     private func consumeQueue() async {
         while !Task.isCancelled {
             do {
-                guard let claim = try await claimNextJob() else {
+                isClaiming = true
+                defer { isClaiming = false }
+                let nextClaim = try await claimNextJob()
+                isClaiming = false
+                guard let claim = nextClaim else {
                     try await Task.sleep(for: pollInterval)
                     continue
                 }
@@ -426,6 +432,8 @@ public actor PipelineCoordinator {
                 } catch {
                     await handle(error, for: job)
                 }
+                // A request must not reach a later attempt of the same job.
+                cancellationRequests.remove(job.id)
                 activeTask = nil
                 activeJobID = nil
                 activePhase = nil
@@ -1466,7 +1474,8 @@ public actor PipelineCoordinator {
         // Whatever the engine reports while the pipeline stops is a result of
         // stopping. A real error comes back with the next attempt. A report
         // from an external endpoint is not sent a second time unasked.
-        if stopping, !cancellationRequests.contains(job.id), job.textModelEndpointID == nil {
+        let isExternal = job.textModelEndpointID != nil && job.nativeGemmaModelSnapshot == nil
+        if stopping, !cancellationRequests.contains(job.id), !isExternal {
             await returnToQueue(job)
             return
         }

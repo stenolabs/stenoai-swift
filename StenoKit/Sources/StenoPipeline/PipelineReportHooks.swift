@@ -70,8 +70,7 @@ enum AutomaticReport {
             meetingID: finalRun.meetingID,
             transaction: transaction
         )
-        guard !current.turns.isEmpty,
-              try MeetingDiarizationRequest.finalASRRunID(
+        guard try MeetingDiarizationRequest.finalASRRunID(
                   of: current,
                   library: library,
                   transaction: transaction
@@ -81,7 +80,7 @@ enum AutomaticReport {
         for job in outdated {
             _ = try jobStore.transition(job.id, to: .cancelled, transaction: transaction)
         }
-        guard let templateID else { return }
+        guard let templateID, !current.turns.isEmpty else { return }
         _ = try jobStore.ensureEnqueued(
             Job(
                 id: newID,

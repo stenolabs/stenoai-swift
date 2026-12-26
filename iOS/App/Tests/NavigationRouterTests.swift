@@ -141,6 +141,19 @@ struct NavigationRouterTests {
         #expect(first.settingsDestination == nil)
     }
 
+    @Test("the layout is held until the last editor is closed")
+    func holdsLayoutForEveryEditor() {
+        let router = NavigationRouter()
+        router.holdLayout(true, for: .participants)
+        router.holdLayout(true, for: .speakerReview)
+
+        router.holdLayout(false, for: .participants)
+        #expect(router.holdsLayout)
+
+        router.holdLayout(false, for: .speakerReview)
+        #expect(!router.holdsLayout)
+    }
+
     @Test("settings destinations map only from configuration sidebar items")
     func settingsDestinationMapping() {
         #expect(SettingsDestination(sidebarItem: .readiness) == .audioReadiness)

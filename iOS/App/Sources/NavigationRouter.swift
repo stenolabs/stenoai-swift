@@ -29,7 +29,16 @@ final class NavigationRouter {
     var isInspectorPresented = false
     /// While set, the window keeps its layout when its width changes. Swapping
     /// tabs for columns would discard what is being typed in a sheet.
-    var holdsLayout = false
+    var holdsLayout: Bool { !layoutHolders.isEmpty }
+    private var layoutHolders: Set<LayoutHolder> = []
+
+    enum LayoutHolder: Hashable {
+        case meeting, participants, speakerReview
+    }
+
+    func holdLayout(_ holds: Bool, for holder: LayoutHolder) {
+        if holds { layoutHolders.insert(holder) } else { layoutHolders.remove(holder) }
+    }
     var isSidebarSearchPresented = false
     var meetingActionAlert: MeetingActionAlert?
     private(set) var transcriptSearchFocusRequest: UInt64 = 0

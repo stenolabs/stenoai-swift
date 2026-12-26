@@ -298,6 +298,9 @@ struct HomeView: View {
             await app.reloadMeetings()
             guard router.selectionRevision == revision else { return }
             if accepted {
+                // Stopped while it was starting: its meeting opens instead.
+                let isStopping = app.recording.isActive && !app.recording.canStop
+                guard !isStopping, app.recording.state != .idle else { return }
                 // The recording screen owns capture status and microphone recovery.
                 router.select(.recording)
             } else {

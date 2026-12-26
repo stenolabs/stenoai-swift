@@ -17,7 +17,7 @@ struct ContentView: View {
     @State private var homePath: [SidebarItem] = []
     @State private var libraryPath: [SidebarItem] = []
     @State private var chatPath: [SidebarItem] = []
-    @State private var chatDraft = ""
+    @State private var chatDraft = LibraryChatDraft()
     /// The layout kept while `router.holdsLayout` is set.
     @State private var heldLayoutIsCompact: Bool?
 
@@ -307,14 +307,21 @@ struct ContentView: View {
             router.compactTab = .chat
             if !chatPath.isEmpty { chatPath.removeAll() }
         case .meeting:
+            if !model.recording.isActive {
+                // The meeting takes the place of the recording it came from,
+                // whichever tab that was opened in.
+                homePath.removeAll { $0 == .recording }
+                libraryPath.removeAll { $0 == .recording }
+                chatPath.removeAll { $0 == .recording }
+            }
             switch router.compactTab {
             case .home:
-                push(selection, onto: &homePath)
+                if homePath.last != selection { homePath.append(selection) }
             case .library:
-                push(selection, onto: &libraryPath)
+                if libraryPath.last != selection { libraryPath.append(selection) }
             case .chat:
                 router.compactTab = .library
-                push(selection, onto: &libraryPath)
+                if libraryPath.last != selection { libraryPath.append(selection) }
             }
         case .recording:
             switch router.compactTab {
@@ -328,12 +335,6 @@ struct ContentView: View {
         case .readiness, .languageModels, .transcriptionModels, .demoData:
             break
         }
-    }
-
-    private func push(_ meeting: SidebarItem, onto path: inout [SidebarItem]) {
-        // The meeting takes the place of the recording it came from.
-        if path.last == .recording, !model.recording.isActive { path.removeLast() }
-        if path.last != meeting { path.append(meeting) }
     }
 
     /// The tabs keep their own paths, which know nothing of what was opened in
@@ -447,8 +448,13 @@ struct ContentView: View {
         ) else {
             return
         }
-        // Only the library list can reveal it, and tabs are built on demand.
-        if isCompact { router.compactTab = .library }
+        if isCompact {
+            // Tabs are built on demand, so nothing may be there to reveal it.
+            router.compactTab = .library
+            libraryPath = [.meeting(meetingID)]
+            router.selection = .meeting(meetingID)
+            return
+        }
         sidebarRevealEvents.request(meetingID)
     }
 

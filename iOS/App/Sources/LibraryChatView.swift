@@ -4,6 +4,12 @@ import StenoLibrary
 import StenoPipeline
 import SwiftUI
 
+/// A question being written and the meetings it is about.
+struct LibraryChatDraft: Equatable {
+    var text = ""
+    var scope: LibraryChatScope = .all
+}
+
 struct LibraryChatView: View {
     @Environment(AppModel.self) private var app
     @Environment(TextModelSettings.self) private var settings
@@ -13,7 +19,7 @@ struct LibraryChatView: View {
     @State private var savedSession: LibraryChatSession?
     @State private var sessions: [LibraryChatSession] = []
     /// Kept by the window, so that changing its layout does not lose it.
-    @Binding var draft: String
+    @Binding var draft: LibraryChatDraft
     @State private var consent = ExternalSendConsent()
     @State private var notice: LocalizedExternalModelNotice?
     @State private var isPreparing = false
@@ -99,8 +105,15 @@ struct LibraryChatView: View {
             storage = app.runtime.map { IOSChatSessionStore(layout: $0.library.layout) }
             session = LibraryChatSession(title: String(localized: "Chat"))
             savedSession = nil
+            // The question was written for these meetings, not for all.
+            if draft.text.isEmpty {
+                draft.scope = session.scope
+            } else {
+                session.scope = draft.scope
+            }
             reloadHistory()
         }
+        .onChange(of: session.scope) { _, scope in draft.scope = scope }
         .onDisappear { cancel() }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { cancel() }
@@ -170,7 +183,7 @@ struct LibraryChatView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(starterPrompts, id: \.self) { prompt in
                         Button {
-                            draft = prompt
+                            draft.text = prompt
                             submit()
                         } label: {
                             HStack(spacing: 10) {
@@ -200,7 +213,7 @@ struct LibraryChatView: View {
                         }
                         .buttonStyle(.plain)
                         // Sending one would replace what the user has typed.
-                        .disabled(isBusy || !draft.isEmpty)
+                        .disabled(isBusy || !draft.text.isEmpty)
                     }
                 }
                 .frame(maxWidth: 460)
@@ -241,7 +254,7 @@ struct LibraryChatView: View {
             .disabled(isBusy)
 
             HStack(alignment: .bottom, spacing: 8) {
-                TextField("Ask a question", text: $draft, axis: .vertical)
+                TextField("Ask a question", text: $draft.text, axis: .vertical)
                     .lineLimit(1...5)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
@@ -279,7 +292,7 @@ struct LibraryChatView: View {
                     .buttonStyle(.borderedProminent)
                     .buttonBorderShape(.circle)
                     .tint(Steno.Colors.brand)
-                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !app.isReady)
+                    .disabled(draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !app.isReady)
                     .accessibilityLabel("Send")
                 }
             }
@@ -354,7 +367,7 @@ struct LibraryChatView: View {
 
     private func submit() {
         guard !isBusy, let service else { return }
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         guard text.count <= LibraryChatLimits.maximumMessageCharacters else {
             errorMessage = String(localized: "The question is too long."); return
@@ -397,7 +410,7 @@ struct LibraryChatView: View {
                 session.messages.append(LibraryChatMessage(role: .user, text: text))
                 if session.messages.count == 1 { session.title = String(text.prefix(60)) }
                 guard persist() else { session.messages.removeLast(); return }
-                draft = ""
+                draft.text = ""
                 service.ask(message: text, sources: sources)
             } catch is CancellationError {} catch {
                 errorMessage = String(localized: "The meeting content could not be prepared.")

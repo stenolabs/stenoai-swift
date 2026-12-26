@@ -100,7 +100,7 @@ struct MeetingDetailView: View {
             }
         }
         .onChange(of: sizeClass) { _, newSizeClass in
-            if newSizeClass != .compact, detailPane == .notes {
+            if newSizeClass != .compact, detailPane == .notes, !router.holdsLayout {
                 detailPane = .transcript
                 router.showInspector()
             }
@@ -110,7 +110,7 @@ struct MeetingDetailView: View {
                 VStack(alignment: .leading, spacing: 24) {
                     MeetingNotesSection(meetingID: meetingID)
                     Divider()
-                    MeetingParticipantsSection(meeting: meeting, review: review)
+                    MeetingParticipantsSection(meeting: meeting, review: review, router: router)
                     if SpeakerReviewPresentation.shouldShowSection(
                         hasReview: review != nil,
                         error: app.reviewError(for: meetingID)
@@ -119,7 +119,8 @@ struct MeetingDetailView: View {
                         SpeakerReviewSection(
                             meetingID: meetingID,
                             review: review,
-                            isDemoMeeting: meeting?.isDemo ?? false
+                            isDemoMeeting: meeting?.isDemo ?? false,
+                            router: router
                         )
                     }
                 }
@@ -138,10 +139,10 @@ struct MeetingDetailView: View {
             router.updateTranscriptSearchHost(transcriptSearchHostID, meetingID: availableMeetingID)
         }
         .onChange(of: isEditingInSheet) { _, isEditing in
-            router.holdsLayout = isEditing
+            router.holdLayout(isEditing, for: .meeting)
         }
         .onDisappear {
-            if isEditingInSheet { router.holdsLayout = false }
+            router.holdLayout(false, for: .meeting)
             router.updateTranscriptSearchHost(transcriptSearchHostID, meetingID: nil)
             audioPlaybackState.leave(app: app)
         }
@@ -524,7 +525,7 @@ struct MeetingDetailView: View {
                     VStack(alignment: .leading, spacing: 24) {
                         MeetingNotesSection(meetingID: meetingID)
                         Divider()
-                        MeetingParticipantsSection(meeting: meeting, review: review)
+                        MeetingParticipantsSection(meeting: meeting, review: review, router: router)
                         if SpeakerReviewPresentation.shouldShowSection(
                             hasReview: review != nil,
                             error: app.reviewError(for: meetingID)
@@ -533,7 +534,8 @@ struct MeetingDetailView: View {
                             SpeakerReviewSection(
                                 meetingID: meetingID,
                                 review: review,
-                                isDemoMeeting: meeting?.isDemo ?? false
+                                isDemoMeeting: meeting?.isDemo ?? false,
+                                router: router
                             )
                         }
                     }
