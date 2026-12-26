@@ -418,6 +418,7 @@ public actor PipelineCoordinator {
                     activeClaim = nil
                 }
             } catch is CancellationError {
+                if let activeClaim { await returnToQueue(activeClaim.job) }
                 break
             } catch {
                 if let activeClaim {
@@ -1446,6 +1447,12 @@ public actor PipelineCoordinator {
             await cancelJobForGenerationChange(job)
             return
         }
+        // Whatever the engine reports while the pipeline stops is a result of
+        // stopping. A real error comes back with the next attempt.
+        if stopping, !cancellationRequests.contains(job.id) {
+            await returnToQueue(job)
+            return
+        }
         if error is CancellationError {
             if cancellationRequests.remove(job.id) != nil {
                 do {
@@ -1491,6 +1498,21 @@ public actor PipelineCoordinator {
             fallback = await engageFinalASRFallback(for: job, error: error)
         }
         await persistFailure(error, for: job, fallback: fallback)
+    }
+
+    /// Keeps a job that `stop()` cut short for the next start.
+    private func returnToQueue(_ job: Job) async {
+        do {
+            guard try await jobStore.load(job.id).status == .running else { return }
+            try withCurrentMeetingGeneration(for: job) { transaction in
+                try runStore.removeTemporaryArtifacts(for: job, transaction: transaction)
+            }
+            _ = try await jobStore.transition(job.id, to: .queued)
+        } catch PipelineError.importedGenerationChanged {
+            await cancelJobForGenerationChange(job)
+        } catch {
+            runtimeFailure = .persistenceFailure(String(describing: error))
+        }
     }
 
     private func persistFailure(
