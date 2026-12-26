@@ -63,6 +63,9 @@ struct FoundationModelsProviderTests {
         #expect(!FoundationModelsProvider.isContextWindowError(
             LanguageModelSession.GenerationError.rateLimited(context)
         ))
+        #expect(FoundationModelsProvider.isBackgroundLimitError(
+            LanguageModelSession.GenerationError.rateLimited(context)
+        ))
     }
 
     @Test("prompt timestamps are rounded to milliseconds")

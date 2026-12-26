@@ -36,9 +36,9 @@ enum AutomaticMinutes {
 /// content, because the text appears on the lock screen.
 @MainActor
 enum MinutesReadyNotifier {
-    static let identifier = "steno.minutesReady"
-    static let title: LocalizedStringResource = "Minutes ready"
-    static let body: LocalizedStringResource = "Open Steno to read them."
+    nonisolated static let identifier = "steno.minutesReady"
+    nonisolated static let title: LocalizedStringResource = "Minutes ready"
+    nonisolated static let body: LocalizedStringResource = "Open Steno to read them."
 
     static func requestPermission() async {
         _ = try? await UNUserNotificationCenter.current()
@@ -46,7 +46,7 @@ enum MinutesReadyNotifier {
     }
 
     static func minutesReady() async {
-        guard UIApplication.shared.applicationState != .active else { return }
+        guard UIApplication.shared.applicationState == .background else { return }
         let content = UNMutableNotificationContent()
         content.title = String(localized: title)
         content.body = String(localized: body)
@@ -58,7 +58,7 @@ enum MinutesReadyNotifier {
             )
         )
         // The user may have come back while the system took the request.
-        if UIApplication.shared.applicationState == .active { withdraw() }
+        if UIApplication.shared.applicationState != .background { withdraw() }
     }
 
     static func withdraw() {

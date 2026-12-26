@@ -71,11 +71,13 @@ struct MeetingReportsSection: View {
         .task(id: preflightKey) {
             await loadPreflight()
         }
-        // The end of processing changes what minutes are made from, and may
-        // have started automatic ones.
+        // A new transcript and the end of processing change what minutes
+        // are made from, and may have started automatic ones.
+        .onChange(of: transcriptRevisionID) { retryInitialLoad() }
         .onChange(of: isProcessing) {
             if !isProcessing { retryInitialLoad() }
         }
+        .onChange(of: app.minutesRetryCount) { retryInitialLoad() }
         // The default may change in the settings or in another window.
         .onReceive(
             NotificationCenter.default

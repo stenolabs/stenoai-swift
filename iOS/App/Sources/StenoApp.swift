@@ -13,7 +13,10 @@ struct StenoApp: App {
             ContentView()
                 .environment(model)
                 .environment(textModels)
-                .task { await model.bootstrap() }
+                .task {
+                    MinutesReadyNotifier.withdraw()
+                    await model.bootstrap()
+                }
                 .onReceive(
                     NotificationCenter.default.publisher(
                         for: UIApplication.didEnterBackgroundNotification
@@ -27,6 +30,7 @@ struct StenoApp: App {
                     )
                 ) { _ in
                     MinutesReadyNotifier.withdraw()
+                    Task { await model.retryMinutesLimitedInBackground() }
                 }
         }
         .commands {

@@ -222,6 +222,8 @@ final class AppModel {
     let transcriptionModelInstaller: IOSModelInstallationState
 
     private(set) var runtime: PipelineRuntime?
+    /// Changes whenever minutes were given another attempt, for open views.
+    var minutesRetryCount = 0
     private var folderStore: FolderStore?
     /// Monotonically identifies the paired runtime and folder index.
     ///

@@ -1611,11 +1611,6 @@ public actor PipelineCoordinator {
             }
         }
         do {
-            // Before the transition, so that whoever sees the last step end
-            // also sees the report it leads to.
-            try? withCurrentMeetingGeneration(for: job) { transaction in
-                enqueueAutomaticReport(after: job, transaction: transaction)
-            }
             _ = try await jobStore.transition(
                 job.id,
                 to: .failed,
@@ -1716,6 +1711,12 @@ public actor PipelineCoordinator {
         if job.kind == .templateRender,
            case PipelineError.textModelEndpointConfigurationIncomplete = error {
             return .textModelEndpointConfigurationIncomplete
+        }
+        // The renderer wraps provider errors and keeps only their diagnostic.
+        if job.kind == .templateRender,
+           (error as? any TextModelDiagnosticProviding)?.textModelDiagnostic.providerCode
+               == TextModelProviderError.limitedInBackground.textModelDiagnostic.providerCode {
+            return .textModelLimitedInBackground
         }
         if job.kind == .diarization,
            let diarizationError = error as? DiarizationError,

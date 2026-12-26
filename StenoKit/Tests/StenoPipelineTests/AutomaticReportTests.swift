@@ -111,6 +111,103 @@ struct AutomaticReportTests {
         }
     }
 
+    @Test("stopping during speaker separation still leads to one report with speakers")
+    func stopsAndResumes() async throws {
+        try await withTemporaryDirectory { root in
+            let fixture = try await makePipelineFixture(at: root)
+            let stopped = makeCoordinator(fixture, diarization: .block, hooks: automatic)
+            await stopped.start()
+            try await eventually {
+                try await fixture.jobStore.list().contains {
+                    $0.kind == .diarization && $0.status == .running
+                }
+            }
+            await stopped.stop()
+            #expect(try await reportJobs(fixture).map(\.status) == [.queued])
+
+            let resumed = makeCoordinator(fixture, hooks: automatic)
+            await resumed.start()
+            try await resumed.waitUntilIdle()
+            await resumed.stop()
+
+            let current = try await fixture.library.loadCurrentRevision(
+                meetingID: fixture.meeting.id
+            )
+            let reports = try TemplateResultStore(layout: fixture.library.layout)
+                .list(meetingID: fixture.meeting.id)
+            #expect(reports.map(\.result.revisionID) == [current.id])
+            #expect(current.turns.contains {
+                if case .cluster = $0.speaker { return true }
+                return false
+            })
+        }
+    }
+
+    @Test("a result that waits behind a correction gets no report")
+    func correctionStaysVisible() async throws {
+        try await withTemporaryDirectory { root in
+            let fixture = try await makePipelineFixture(at: root)
+            let live = TranscriptRevision(
+                meetingID: fixture.meeting.id, origin: .liveProvisional, turns: []
+            )
+            _ = try await fixture.library.appendRevision(live)
+            _ = try await fixture.library.appendRevision(TranscriptRevision(
+                meetingID: fixture.meeting.id, origin: .userEdit(live.id), turns: []
+            ))
+            let coordinator = makeCoordinator(fixture, hooks: automatic)
+            await coordinator.start()
+            try await coordinator.waitUntilIdle()
+            await coordinator.stop()
+
+            #expect(try await reportJobs(fixture).isEmpty)
+        }
+    }
+
+    @Test("a later final run replaces the waiting report of an earlier one")
+    func laterRunReplacesWaitingReport() async throws {
+        try await withTemporaryDirectory { root in
+            let fixture = try await makePipelineFixture(at: root)
+            try await fixture.jobStore.enqueue(
+                Job(kind: .finalASR, meetingID: fixture.meeting.id)
+            )
+            let coordinator = makeCoordinator(fixture, hooks: automatic)
+            await coordinator.start()
+            try await coordinator.waitUntilIdle()
+            await coordinator.stop()
+
+            let statuses = try await reportJobs(fixture).map(\.status)
+            #expect(statuses.filter { $0 == .finished }.count == 1)
+            #expect(statuses.filter { $0 == .cancelled }.count == 1)
+        }
+    }
+
+    @Test("minutes refused in the background are tried again on request")
+    func retriesLimitedReport() async throws {
+        try await withTemporaryDirectory { root in
+            let fixture = try await makePipelineFixture(at: root)
+            let limited = makeCoordinator(
+                fixture,
+                hooks: automatic,
+                model: ReportModel(error: .limitedInBackground)
+            )
+            await limited.start()
+            try await limited.waitUntilIdle()
+            await limited.stop()
+            let failed = try #require(try await reportJobs(fixture).first)
+            #expect(failed.status == .failed)
+            #expect(failed.failureReason == .textModelLimitedInBackground)
+
+            #expect(
+                try await LimitedReportRetrier.requeue(jobStore: fixture.jobStore) == [failed.id]
+            )
+            let resumed = makeCoordinator(fixture, hooks: automatic)
+            await resumed.start()
+            try await resumed.waitUntilIdle()
+            await resumed.stop()
+            #expect(try await reportJobs(fixture).map(\.status) == [.finished])
+        }
+    }
+
     private var automatic: PipelineReportHooks {
         PipelineReportHooks(automaticTemplateID: { _ in Template.meetingMinutes.id })
     }
@@ -119,7 +216,8 @@ struct AutomaticReportTests {
         _ fixture: PipelineFixture,
         transcription: FakeTranscriptionProvider.Behavior = .succeed,
         diarization: FakeDiarizationProvider.Behavior = .succeed,
-        hooks: PipelineReportHooks
+        hooks: PipelineReportHooks,
+        model: ReportModel = ReportModel()
     ) -> PipelineCoordinator {
         let provider = FakeTranscriptionProvider(behavior: transcription)
         return PipelineCoordinator(
@@ -131,7 +229,7 @@ struct AutomaticReportTests {
                 guard selection == TextModelProviderSelection(endpointID: nil) else {
                     throw PipelineError.unknownTextModelEndpoint(selection.endpointID ?? "")
                 }
-                return ReportModel()
+                return model
             },
             locale: Locale(identifier: "de-DE"),
             reportHooks: hooks
@@ -151,6 +249,7 @@ private struct ReportModel: StructuredTextModelProvider {
         reservedResponseTokens: 0,
         safetyTokens: 0
     )
+    var error: TextModelProviderError?
 
     func inputTokenCount(
         template: Template,
@@ -165,7 +264,8 @@ private struct ReportModel: StructuredTextModelProvider {
         request: TextModelRequest,
         context: RenderContext
     ) async throws -> StructuredTemplateOutput {
-        StructuredTemplateOutput(sections: template.generatedSections.map {
+        if let error { throw error }
+        return StructuredTemplateOutput(sections: template.generatedSections.map {
             StructuredTemplateSection(sectionID: $0.id, markdown: "Text")
         })
     }

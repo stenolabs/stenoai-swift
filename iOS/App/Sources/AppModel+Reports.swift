@@ -81,6 +81,16 @@ extension AppModel {
         )
     }
 
+    /// The system may refuse the on-device model while Steno is in the
+    /// background. Such minutes get another attempt once it is in front.
+    func retryMinutesLimitedInBackground() async {
+        guard let runtime,
+              let retried = try? await LimitedReportRetrier.requeue(jobStore: runtime.jobStore),
+              !retried.isEmpty
+        else { return }
+        minutesRetryCount += 1
+    }
+
     func cancelReportJob(_ jobID: JobID) async throws {
         let runtime = try reportRuntime()
         try await runtime.coordinator.cancel(jobID: jobID)
