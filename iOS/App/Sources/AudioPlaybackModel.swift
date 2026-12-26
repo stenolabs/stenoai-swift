@@ -7,10 +7,18 @@ import StenoiOSAudio
 protocol AudioPlaybackBackend: AnyObject {
     var currentTime: TimeInterval { get set }
     var duration: TimeInterval { get }
+    var playbackRate: Float { get set }
     var completion: (@MainActor @Sendable (String?) -> Void)? { get set }
     func play() -> Bool
     func pause()
     func stop()
+}
+
+extension AudioPlaybackBackend {
+    var playbackRate: Float {
+        get { 1.0 }
+        set {}
+    }
 }
 
 @MainActor
@@ -23,11 +31,14 @@ struct AudioPlaybackSessionClient {
 @MainActor
 @Observable
 final class AudioPlaybackModel {
+    static let supportedRates: [Float] = [1.0, 1.25, 1.5, 2.0]
+
     private(set) var sourceURL: URL?
     private(set) var isPlaying = false
     private(set) var isBusy = false
     private(set) var currentTime: TimeInterval = 0
     private(set) var duration: TimeInterval = 0
+    private(set) var playbackRate: Float = 1.0
     private(set) var errorMessage: String?
 
     private let session: AudioPlaybackSessionClient
@@ -132,6 +143,7 @@ final class AudioPlaybackModel {
                 guard let self, self.generation == request else { return }
                 self.finish(error: error)
             }
+            backend?.playbackRate = playbackRate
             guard backend?.play() == true else { throw PlaybackFailure.cannotPlay }
             isPlaying = true
             timer = Task { [weak self] in
@@ -151,6 +163,39 @@ final class AudioPlaybackModel {
         guard time.isFinite else { return }
         currentTime = min(max(0, time), duration)
         backend?.currentTime = currentTime
+    }
+
+    func skip(by delta: TimeInterval) {
+        guard duration > 0, delta.isFinite else { return }
+        seek(to: currentTime + delta)
+    }
+
+    func setPlaybackRate(_ rate: Float) {
+        guard rate.isFinite, rate > 0 else { return }
+        playbackRate = rate
+        backend?.playbackRate = rate
+    }
+
+    func cyclePlaybackRate() {
+        let rates = Self.supportedRates
+        if let index = rates.firstIndex(where: { abs($0 - playbackRate) < 0.01 }) {
+            setPlaybackRate(rates[(index + 1) % rates.count])
+        } else {
+            setPlaybackRate(1.0)
+        }
+    }
+
+    /// Starts playback of `url` if needed and seeks to `time`.
+    func play(url: URL, at time: TimeInterval) async {
+        guard !isBusy else { return }
+        if sourceURL == url, isPlaying {
+            seek(to: time)
+            return
+        }
+        await togglePlayback(url: url)
+        if sourceURL == url, isPlaying {
+            seek(to: time)
+        }
     }
 
     func stop() {
@@ -247,9 +292,16 @@ private final class LocalAudioPlaybackBackend: AudioPlaybackBackend {
         set { player.currentTime = newValue }
     }
     var duration: TimeInterval { player.duration }
+    var playbackRate: Float {
+        get { player.rate }
+        set {
+            player.enableRate = true
+            player.rate = newValue
+        }
+    }
     init(url: URL) throws {
         player = try AVAudioPlayer(contentsOf: url)
-
+        player.enableRate = true
     }
     func play() -> Bool {
         let delegate = PlaybackDelegate(completion: completion)

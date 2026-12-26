@@ -3,9 +3,9 @@ import SwiftUI
 
 /// The app's frame.
 ///
-/// `NavigationSplitView` on purpose, not a stack: in compact width it collapses
-/// to a stack by itself, so iPhone and iPad are two states of one hierarchy
-/// rather than two view trees to maintain.
+/// Adapts between a native `TabView` in compact width (iPhone) and a
+/// `NavigationSplitView` in regular width (iPad), both driven by the same
+/// window-local `NavigationRouter`.
 struct ContentView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -14,6 +14,9 @@ struct ContentView: View {
     @State private var restoreFailure: String?
     @State private var dismissedUndoID: UUID?
     @State private var sidebarRevealEvents = IOSSidebarRevealEventState()
+    @State private var homePath: [SidebarItem] = []
+    @State private var libraryPath: [SidebarItem] = []
+    @State private var chatPath: [SidebarItem] = []
 
     /// Each window starts on Home with an explicit matching sidebar selection.
     @State private var router = NavigationRouter()
@@ -24,17 +27,18 @@ struct ContentView: View {
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
 
     var body: some View {
+        @Bindable var router = router
         VStack(spacing: 0) {
             // Only when the user is somewhere else. On the recording screen
             // itself the strip would repeat what fills the screen already.
-            if model.recording.isActive, router.selection != .recording {
+            if model.recording.isActive, !isShowingRecordingScreen {
                 RecordingStrip(router: router)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
             interruptionBanner
             startupBanners
             trashUndoBanner
-            splitView
+            adaptiveRoot
         }
         .alert("Restore meeting", isPresented: Binding(get: { restoreFailure != nil }, set: { if !$0 { restoreFailure = nil } })) {
             Button("OK") { restoreFailure = nil }
@@ -72,6 +76,44 @@ struct ContentView: View {
         }
         .onChange(of: model.removedMeetingIDs, initial: true) { _, removedMeetingIDs in
             router.reconcileSelectedMeeting(removedMeetingIDs: removedMeetingIDs)
+            pruneRemovedMeetingsFromCompactPaths(removedMeetingIDs)
+        }
+        .onChange(of: router.selection) { _, newSelection in
+            guard sizeClass == .compact else { return }
+            syncCompactNavigation(to: newSelection)
+        }
+        .onChange(of: homePath) { _, path in
+            guard sizeClass == .compact, router.compactTab == .home else { return }
+            router.selection = path.last ?? .home
+        }
+        .onChange(of: libraryPath) { _, path in
+            guard sizeClass == .compact, router.compactTab == .library else { return }
+            if let last = path.last {
+                router.selection = last
+            } else if case .meeting = router.selection {
+                router.selection = .home
+            } else if router.selection == .recording {
+                router.selection = .home
+            }
+        }
+        .onChange(of: chatPath) { _, path in
+            guard sizeClass == .compact, router.compactTab == .chat else { return }
+            router.selection = path.last ?? .chat
+        }
+        .onChange(of: router.compactTab) { _, tab in
+            guard sizeClass == .compact else { return }
+            switch tab {
+            case .home:
+                router.selection = homePath.last ?? .home
+            case .library:
+                if let last = libraryPath.last {
+                    router.selection = last
+                } else if router.selection == .recording {
+                    router.selection = .home
+                }
+            case .chat:
+                router.selection = chatPath.last ?? .chat
+            }
         }
         .task {
             consumeSelectedMeetingIfAvailable()
@@ -85,6 +127,202 @@ struct ContentView: View {
             MeetingTransferImportSheet(sceneID: meetingTransferSceneID)
                 .environment(model)
         }
+        .sheet(
+            isPresented: $router.isSettingsPresented,
+            onDismiss: { router.dismissSettings() }
+        ) {
+            SettingsView(initialDestination: router.settingsDestination)
+                .environment(model)
+        }
+    }
+
+    private var currentCompactSelection: SidebarItem {
+        switch router.compactTab {
+        case .home: homePath.last ?? .home
+        case .library: libraryPath.last ?? .home
+        case .chat: chatPath.last ?? .chat
+        }
+    }
+
+    private var isShowingRecordingScreen: Bool {
+        if sizeClass == .compact {
+            switch router.compactTab {
+            case .home: return homePath.last == .recording
+            case .library: return libraryPath.last == .recording
+            case .chat: return chatPath.last == .recording
+            }
+        }
+        return router.selection == .recording
+    }
+
+    @ViewBuilder
+    private var adaptiveRoot: some View {
+        if sizeClass == .compact {
+            compactTabView
+        } else {
+            splitView
+        }
+    }
+
+    private var compactTabView: some View {
+        @Bindable var router = router
+        return TabView(selection: $router.compactTab) {
+            Tab("Home", systemImage: "house", value: CompactTab.home) {
+                NavigationStack(path: $homePath) {
+                    compactStartupOrContent {
+                        HomeView(router: router)
+                            .toolbar {
+                                ToolbarItem(placement: .topBarTrailing) {
+                                    Button {
+                                        router.openSettings()
+                                    } label: {
+                                        Label("Settings", systemImage: "gearshape")
+                                    }
+                                    .accessibilityIdentifier("home-settings")
+                                }
+                            }
+                    }
+                    .navigationDestination(for: SidebarItem.self) { item in
+                        compactDestination(for: item)
+                    }
+                }
+            }
+
+            Tab("Library", systemImage: "folder", value: CompactTab.library) {
+                NavigationStack(path: $libraryPath) {
+                    MeetingSidebarView(
+                        selection: $router.selection,
+                        router: router,
+                        revealRequest: sidebarRevealEvents.pending,
+                        onRevealApplied: completeSidebarReveal,
+                        isCompactLibrary: true
+                    )
+                    .navigationDestination(for: SidebarItem.self) { item in
+                        compactDestination(for: item)
+                    }
+                }
+            }
+
+            Tab("Chat", systemImage: "bubble.left.and.bubble.right", value: CompactTab.chat) {
+                NavigationStack(path: $chatPath) {
+                    compactStartupOrContent {
+                        LibraryChatView()
+                            .toolbar {
+                                ToolbarItem(placement: .topBarLeading) {
+                                    Button {
+                                        router.openSettings()
+                                    } label: {
+                                        Label("Settings", systemImage: "gearshape")
+                                    }
+                                    .accessibilityIdentifier("chat-settings")
+                                }
+                            }
+                    }
+                    .navigationDestination(for: SidebarItem.self) { item in
+                        compactDestination(for: item)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func compactStartupOrContent<Content: View>(
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        switch model.startupState {
+        case .opening:
+            IOSStartupOpeningView()
+        case .failed(let failure):
+            IOSStartupFailedView(failure: failure) {
+                await model.retryStartup()
+            }
+        case .ready:
+            content()
+        }
+    }
+
+    @ViewBuilder
+    private func compactDestination(for item: SidebarItem) -> some View {
+        switch item.detailRoute {
+        case .meeting(let id):
+            if model.meetings.contains(where: { $0.id == id }) {
+                MeetingDetailView(
+                    meetingID: id,
+                    router: router,
+                    showAudioReadiness: { router.openSettings(.audioReadiness) }
+                )
+            } else {
+                ContentUnavailableView(
+                    "Meeting not found",
+                    systemImage: "questionmark.folder"
+                )
+            }
+        case .recording:
+            RecordingView(router: router)
+        case .readiness:
+            AudioReadinessView(session: model.audioSession)
+        case .languageModels:
+            TextModelSettingsView()
+        case .transcriptionModels:
+            TranscriptionModelSettingsView()
+        case .demoData:
+            DemoDataSettingsView()
+        case .chat:
+            LibraryChatView()
+        case .home:
+            HomeView(router: router)
+        }
+    }
+
+    private func syncCompactNavigation(to selection: SidebarItem?) {
+        guard let selection else { return }
+        if let settingsDestination = SettingsDestination(sidebarItem: selection) {
+            router.openSettings(settingsDestination)
+            router.selection = currentCompactSelection
+            return
+        }
+        switch selection {
+        case .home:
+            if router.compactTab == .home {
+                if !homePath.isEmpty { homePath.removeAll() }
+            }
+        case .chat:
+            router.compactTab = .chat
+            if !chatPath.isEmpty { chatPath.removeAll() }
+        case .meeting:
+            switch router.compactTab {
+            case .home:
+                if homePath.last != selection { homePath.append(selection) }
+            case .library:
+                if libraryPath.last != selection { libraryPath.append(selection) }
+            case .chat:
+                router.compactTab = .library
+                if libraryPath.last != selection { libraryPath.append(selection) }
+            }
+        case .recording:
+            switch router.compactTab {
+            case .home:
+                if homePath.last != .recording { homePath.append(.recording) }
+            case .library:
+                if libraryPath.last != .recording { libraryPath.append(.recording) }
+            case .chat:
+                if chatPath.last != .recording { chatPath.append(.recording) }
+            }
+        case .readiness, .languageModels, .transcriptionModels, .demoData:
+            break
+        }
+    }
+
+    private func pruneRemovedMeetingsFromCompactPaths(_ removedMeetingIDs: Set<MeetingID>) {
+        guard !removedMeetingIDs.isEmpty else { return }
+        let isRemoved: (SidebarItem) -> Bool = { item in
+            if case .meeting(let id) = item { return removedMeetingIDs.contains(id) }
+            return false
+        }
+        homePath.removeAll(where: isRemoved)
+        libraryPath.removeAll(where: isRemoved)
+        chatPath.removeAll(where: isRemoved)
     }
 
     /// The strip disappears together with the recording. Without this, a
@@ -92,7 +330,7 @@ struct ContentView: View {
     /// look exactly like one that never ran.
     @ViewBuilder
     private var interruptionBanner: some View {
-        if model.canContinueInterruptedRecording, router.selection != .recording {
+        if model.canContinueInterruptedRecording, !isShowingRecordingScreen {
             HStack(spacing: 12) {
                 Label("The recording was interrupted.", systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)

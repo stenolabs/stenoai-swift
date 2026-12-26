@@ -92,6 +92,7 @@ struct MeetingSidebarView: View {
     let router: NavigationRouter
     let revealRequest: IOSSidebarRevealRequest?
     let onRevealApplied: (IOSSidebarRevealRequest, SidebarItem) -> Void
+    var isCompactLibrary: Bool = false
 
     @State private var query = ""
     @State private var searchAllContent = true
@@ -119,9 +120,24 @@ struct MeetingSidebarView: View {
             }
     }
 
-    private var navigationContent: some View {
-        @Bindable var router = router
-        return List(selection: $selection) {
+    @ViewBuilder
+    private var listContainer: some View {
+        if isCompactLibrary {
+            List {
+                listSections
+            }
+            .listStyle(.insetGrouped)
+        } else {
+            List(selection: $selection) {
+                listSections
+            }
+            .listStyle(.sidebar)
+        }
+    }
+
+    @ViewBuilder
+    private var listSections: some View {
+        if !isCompactLibrary {
             Section {
                 NavigationLink(value: SidebarItem.home) {
                     Label("Home", systemImage: "house")
@@ -133,160 +149,160 @@ struct MeetingSidebarView: View {
                     Label("Recently deleted", systemImage: "trash")
                 }
             }
-            if !model.libraryIssues.isEmpty {
-                Section("Library") {
-                    ForEach(model.libraryIssues) { issue in
-                        Label {
-                            Text(issue.title)
-                        } icon: {
-                            Image(systemName: "exclamationmark.triangle")
-                        }
-                        .font(.body)
-                        .foregroundStyle(Steno.Colors.error)
-                        Button(issue.retryTitle) {
-                            Task { await model.retryLibraryIssue(issue) }
-                        }
-                    }
-                }
-            }
-            if model.backgroundProcessingDeferred {
-                Section("Processing") {
+        }
+        if !model.libraryIssues.isEmpty {
+            Section("Library") {
+                ForEach(model.libraryIssues) { issue in
                     Label {
-                        Text(
-                            "Paused in the background. It finishes when you return to Steno."
-                        )
+                        Text(issue.title)
                     } icon: {
-                        Image(systemName: "moon.zzz")
+                        Image(systemName: "exclamationmark.triangle")
                     }
                     .font(.body)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Steno.Colors.error)
+                    Button(issue.retryTitle) {
+                        Task { await model.retryLibraryIssue(issue) }
+                    }
                 }
             }
+        }
+        if model.backgroundProcessingDeferred {
+            Section("Processing") {
+                Label {
+                    Text(
+                        "Paused in the background. It finishes when you return to Steno."
+                    )
+                } icon: {
+                    Image(systemName: "moon.zzz")
+                }
+                .font(.body)
+                .foregroundStyle(.secondary)
+            }
+        }
 
-            if isSearching && searchAllContent && !searchFailure {
-                Section("Search results") {
-                    if searchingContent { ProgressView() }
-                    ForEach(contentHits.filter { hit in model.meetings.contains { $0.id == hit.meetingID } }, id: \.meetingID) { hit in
-                        if let meeting = model.meetings.first(where: { $0.id == hit.meetingID }) {
-                            NavigationLink(value: SidebarItem.meeting(meeting.id)) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(meeting.title).font(.headline)
-                                    if let snippet = hit.hits.first?.snippet {
-                                        Text(snippet).font(.caption).foregroundStyle(.secondary).lineLimit(3)
-                                    }
+        if isSearching && searchAllContent && !searchFailure {
+            Section("Search results") {
+                if searchingContent { ProgressView() }
+                ForEach(contentHits.filter { hit in model.meetings.contains { $0.id == hit.meetingID } }, id: \.meetingID) { hit in
+                    if let meeting = model.meetings.first(where: { $0.id == hit.meetingID }) {
+                        NavigationLink(value: SidebarItem.meeting(meeting.id)) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(meeting.title).font(.headline)
+                                if let snippet = hit.hits.first?.snippet {
+                                    Text(snippet).font(.caption).foregroundStyle(.secondary).lineLimit(3)
                                 }
                             }
                         }
                     }
-                    if !searchingContent && contentHits.isEmpty {
-                        Text("No results").foregroundStyle(.secondary)
-                    }
                 }
-            } else {
+                if !searchingContent && contentHits.isEmpty {
+                    Text("No results").foregroundStyle(.secondary)
+                }
+            }
+        } else {
+            Section {
+                foldersHeading
+                ForEach(presentation.tree.folderNodes) { node in
+                    rootFolder(node)
+                }
+            }
+
+            if presentation.tree.folderNodes.isEmpty,
+               presentation.tree.unfiledSections.isEmpty
+            {
                 Section {
-                    foldersHeading
-                    ForEach(presentation.tree.folderNodes) { node in
-                        rootFolder(node)
-                    }
+                    Text(emptyMeetingMessage)
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                        .selectionDisabled()
                 }
+            }
 
-                if presentation.tree.folderNodes.isEmpty,
-                   presentation.tree.unfiledSections.isEmpty
-                {
-                    Section {
-                        Text(emptyMeetingMessage)
-                            .font(.body)
-                            .foregroundStyle(.secondary)
-                            .selectionDisabled()
+            ForEach(presentation.tree.unfiledSections) { section in
+                Section {
+                    ForEach(section.meetings, id: \.id) { meeting in
+                        meetingRow(meeting)
                     }
+                } header: {
+                    unfiledSectionHeader(section)
                 }
+            }
+        }
 
-                ForEach(presentation.tree.unfiledSections) { section in
-                    Section {
-                        ForEach(section.meetings, id: \.id) { meeting in
-                            meetingRow(meeting)
+        if isCompactLibrary {
+            Section {
+                Button { showsRecentlyDeleted = true } label: {
+                    Label("Recently deleted", systemImage: "trash")
+                }
+            }
+        }
+    }
+
+    private var navigationContent: some View {
+        @Bindable var router = router
+        return listContainer
+            .navigationTitle(isCompactLibrary ? "Library" : "StenoAI")
+            .searchable(
+                text: $query,
+                isPresented: $router.isSidebarSearchPresented,
+                prompt: searchAllContent ? "Search All Content" : "Search Titles"
+            )
+            .onDisappear { router.isSidebarSearchPresented = false }
+            .safeAreaInset(edge: .top) {
+                if isSearching {
+                    VStack {
+                        Picker("Search scope", selection: $searchAllContent) {
+                            Text("Titles").tag(false)
+                            Text("All Content").tag(true)
                         }
-                    } header: {
-                        unfiledSectionHeader(section)
+                        .pickerStyle(.segmented)
+                        if searchFailure {
+                            Text("Content search is unavailable. Showing title matches.").font(.caption)
+                        }
                     }
+                    .padding(.horizontal)
                 }
             }
-
-            Section("Tools") {
-                NavigationLink(value: SidebarItem.recording) {
-                    Label("Record", systemImage: "record.circle")
-                }
-                NavigationLink(value: SidebarItem.readiness) {
-                    Label("Audio readiness", systemImage: "waveform")
-                }
-                NavigationLink(value: SidebarItem.languageModels) {
-                    Label("Language models", systemImage: "brain")
-                }
-                NavigationLink(value: SidebarItem.transcriptionModels) {
-                    Label("Transcription models", systemImage: "waveform.and.mic")
-                }
-                NavigationLink(value: SidebarItem.demoData) {
-                    Label(DemoDataPresentation.toolTitle, systemImage: SidebarItem.demoData.systemImage)
+            .task(id: IOSContentSearchRequest(query: query, allContent: searchAllContent,
+                                              runtimeGeneration: model.runtimeSnapshot()?.generation,
+                                              meetings: model.meetings)) {
+                contentHits = []
+                searchFailure = false
+                guard isSearching, searchAllContent else { searchingContent = false; return }
+                searchingContent = true
+                do {
+                    try await Task.sleep(for: .milliseconds(200))
+                    let groups = try await model.searchMeetingContents(query)
+                    try Task.checkCancellation()
+                    let titleMatches = MeetingSearch.matching(model.meetings, query: query)
+                    let indexedIDs = Set(groups.map(\.meetingID))
+                    contentHits = titleMatches.filter { !indexedIDs.contains($0.id) }.map {
+                        MeetingContentGroup(meetingID: $0.id, hits: [])
+                    } + groups
+                    searchingContent = false
+                } catch is CancellationError {
+                    if !Task.isCancelled { searchingContent = false }
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    searchFailure = true
+                    searchingContent = false
                 }
             }
-        }
-        .listStyle(.sidebar)
-        .navigationTitle("StenoAI")
-        .searchable(
-            text: $query,
-            isPresented: $router.isSidebarSearchPresented,
-            prompt: searchAllContent ? "Search All Content" : "Search Titles"
-        )
-        .onDisappear { router.isSidebarSearchPresented = false }
-        .safeAreaInset(edge: .top) {
-            if isSearching {
-                VStack {
-                    Picker("Search scope", selection: $searchAllContent) {
-                        Text("Titles").tag(false)
-                        Text("All Content").tag(true)
+            .toolbar {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    newMeetingButton
+                    Button {
+                        router.openSettings()
+                    } label: {
+                        Label("Settings", systemImage: "gearshape")
                     }
-                    .pickerStyle(.segmented)
-                    if searchFailure {
-                        Text("Content search is unavailable. Showing title matches.").font(.caption)
-                    }
+                    .accessibilityIdentifier("sidebar-settings")
                 }
-                .padding(.horizontal)
             }
-        }
-        .task(id: IOSContentSearchRequest(query: query, allContent: searchAllContent,
-                                          runtimeGeneration: model.runtimeSnapshot()?.generation,
-                                          meetings: model.meetings)) {
-            contentHits = []
-            searchFailure = false
-            guard isSearching, searchAllContent else { searchingContent = false; return }
-            searchingContent = true
-            do {
-                try await Task.sleep(for: .milliseconds(200))
-                let groups = try await model.searchMeetingContents(query)
-                try Task.checkCancellation()
-                let titleMatches = MeetingSearch.matching(model.meetings, query: query)
-                let indexedIDs = Set(groups.map(\.meetingID))
-                contentHits = titleMatches.filter { !indexedIDs.contains($0.id) }.map {
-                    MeetingContentGroup(meetingID: $0.id, hits: [])
-                } + groups
-                searchingContent = false
-            } catch is CancellationError {
-                if !Task.isCancelled { searchingContent = false }
-            } catch {
-                guard !Task.isCancelled else { return }
-                searchFailure = true
-                searchingContent = false
+            .onChange(of: revealRequest, initial: true) { _, request in
+                guard let request else { return }
+                revealMeeting(request)
             }
-        }
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                newMeetingButton
-            }
-        }
-        .onChange(of: revealRequest, initial: true) { _, request in
-            guard let request else { return }
-            revealMeeting(request)
-        }
     }
 
     private var actionPresentationContent: some View {

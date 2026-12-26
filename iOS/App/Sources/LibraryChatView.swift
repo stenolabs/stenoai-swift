@@ -25,32 +25,54 @@ struct LibraryChatView: View {
     @State private var storage: IOSChatSessionStore?
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 16) {
-                if session.messages.isEmpty {
-                    ContentUnavailableView("Ask your meetings", systemImage: "bubble.left.and.bubble.right",
-                        description: Text("Ask questions about your notes and meeting reports."))
-                }
-                ForEach(session.messages) { message in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(message.role == .user ? String(localized: "You") : "StenoAI").font(.caption.bold()).foregroundStyle(.secondary)
-                        Text(message.text).textSelection(.enabled)
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 18) {
+                    if session.messages.isEmpty, service?.isActive != true {
+                        emptyState
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                if let service, service.isActive {
-                    switch service.phase {
-                    case .asking: ProgressView()
-                    case .answering(let text): Text(text).textSelection(.enabled)
-                    default: EmptyView()
+                    ForEach(session.messages) { message in
+                        chatMessageView(message)
                     }
-                } else if case .failed(let message) = service?.phase {
-                    Text(LocalizedStringKey(message)).foregroundStyle(.red)
+                    if let service, service.isActive {
+                        VStack(alignment: .leading, spacing: 6) {
+                            assistantLabel
+                            switch service.phase {
+                            case .asking:
+                                HStack(spacing: 8) {
+                                    ProgressView().controlSize(.small)
+                                    Text("Thinking…")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                }
+                            case .answering(let text):
+                                MarkdownLiteView(markdown: text)
+                            default:
+                                EmptyView()
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    } else if case .failed(let message) = service?.phase {
+                        Label(LocalizedStringKey(message), systemImage: "exclamationmark.triangle")
+                            .font(.callout)
+                            .foregroundStyle(Steno.Colors.error)
+                    }
+                    Color.clear
+                        .frame(height: 1)
+                        .id("chat-bottom")
+                }
+                .padding()
+                .frame(maxWidth: Steno.Metrics.readableWidth)
+                .frame(maxWidth: .infinity)
+            }
+            .onChange(of: session.messages.count) { _, _ in
+                withAnimation(.easeOut(duration: 0.2)) {
+                    proxy.scrollTo("chat-bottom", anchor: .bottom)
                 }
             }
-            .padding()
-            .frame(maxWidth: 720)
-            .frame(maxWidth: .infinity)
+            .onChange(of: streamingTextLength) { _, _ in
+                proxy.scrollTo("chat-bottom", anchor: .bottom)
+            }
         }
         .navigationTitle("Chat")
         .safeAreaInset(edge: .bottom) { composer }
@@ -99,6 +121,101 @@ struct LibraryChatView: View {
 
     private var isBusy: Bool { isPreparing || service?.isActive == true }
 
+    private var streamingTextLength: Int {
+        if case .answering(let text) = service?.phase {
+            return text.count
+        }
+        return 0
+    }
+
+    private var assistantLabel: some View {
+        Label("StenoAI", systemImage: "sparkles")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(Steno.Colors.brand)
+    }
+
+    @ViewBuilder
+    private func chatMessageView(_ message: LibraryChatMessage) -> some View {
+        if message.role == .user {
+            HStack {
+                Spacer(minLength: 44)
+                Text(message.text)
+                    .font(Steno.readingBody)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(
+                        Steno.Colors.brand.opacity(0.14),
+                        in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    )
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                assistantLabel
+                MarkdownLiteView(markdown: message.text)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 20) {
+            ContentUnavailableView(
+                "Ask your meetings",
+                systemImage: "bubble.left.and.bubble.right",
+                description: Text("Ask questions about your notes and meeting reports.")
+            )
+            if app.isReady, !app.meetings.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(starterPrompts, id: \.self) { prompt in
+                        Button {
+                            draft = prompt
+                            submit()
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "sparkles")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Steno.Colors.brand)
+                                Text(prompt)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.primary)
+                                    .multilineTextAlignment(.leading)
+                                Spacer(minLength: 0)
+                                Image(systemName: "arrow.up.right")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 11)
+                            .background(
+                                Steno.Colors.surface,
+                                in: RoundedRectangle(cornerRadius: Steno.cardRadius, style: .continuous)
+                            )
+                            .overlay {
+                                RoundedRectangle(cornerRadius: Steno.cardRadius, style: .continuous)
+                                    .strokeBorder(Steno.Colors.subtleBorder)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isBusy)
+                    }
+                }
+                .frame(maxWidth: 460)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 12)
+    }
+
+    private var starterPrompts: [String] {
+        [
+            String(localized: "Summarize open action items"),
+            String(localized: "What were the key decisions recently?"),
+            String(localized: "Which topics came up most often?"),
+        ]
+    }
+
     private var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
             Menu {
@@ -107,22 +224,71 @@ struct LibraryChatView: View {
                     Button(folder.name) { session.scope = .folder(folder.id) }
                 }
                 Button("Specific meetings") { showMeetings = true }
-            } label: { Label(scopeTitle, systemImage: "line.3.horizontal.decrease") }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "line.3.horizontal.decrease")
+                        .font(.caption.weight(.semibold))
+                    Text(scopeTitle)
+                        .font(.caption.weight(.medium))
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Steno.Colors.elevatedSurface, in: Capsule())
+            }
             .disabled(isBusy)
-            HStack(alignment: .bottom) {
-                TextField("Ask a question", text: $draft, axis: .vertical).lineLimit(1...5)
-                    .textFieldStyle(.roundedBorder)
+
+            HStack(alignment: .bottom, spacing: 8) {
+                TextField("Ask a question", text: $draft, axis: .vertical)
+                    .lineLimit(1...5)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(
+                        Steno.Colors.elevatedSurface,
+                        in: RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    )
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .strokeBorder(Steno.Colors.subtleBorder)
+                            .allowsHitTesting(false)
+                    }
                     .disabled(isBusy)
+
                 if isBusy {
-                    Button("Stop", systemImage: "stop.circle") { cancel() }
+                    Button {
+                        cancel()
+                    } label: {
+                        Image(systemName: "stop.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(width: 38, height: 38)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.circle)
+                    .tint(.red)
+                    .accessibilityLabel("Stop")
                 } else {
-                    Button("Send", systemImage: "arrow.up.circle.fill") { submit() }
-                        .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !app.isReady)
+                    Button {
+                        submit()
+                    } label: {
+                        Image(systemName: "arrow.up")
+                            .font(.subheadline.weight(.bold))
+                            .frame(width: 38, height: 38)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.circle)
+                    .tint(Steno.Colors.brand)
+                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !app.isReady)
+                    .accessibilityLabel("Send")
                 }
             }
         }
-        .padding()
-        .background(.bar)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .stenoGlassCard(cornerRadius: Steno.Metrics.pillRadius)
+        .shadow(color: Color.black.opacity(0.06), radius: 10, y: 3)
+        .frame(maxWidth: Steno.Metrics.readableWidth)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
     }
 
     private var scopeTitle: String {

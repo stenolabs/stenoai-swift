@@ -111,45 +111,95 @@ struct HomeView: View {
     }
 
     private var transcriptionSetup: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 8) {
             if app.language.available.isEmpty {
+                HStack(spacing: 8) {
+                    StenoStatusPill(
+                        String(localized: "Microphone only"),
+                        systemImage: "mic",
+                        tint: .secondary
+                    )
+                    Spacer(minLength: 0)
+                    if showsTranscriptionSetupLink {
+                        transcriptionSetupButton
+                    }
+                }
                 if usesAppleTranscription {
                     Text("No Apple transcription languages available")
-                        .font(.callout.weight(.semibold))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                Text("You can record microphone audio without choosing a language.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
             } else {
-                Text("Transcription language")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                Text(app.language.selectedDisplayName)
-                    .font(.callout.weight(.semibold))
-
                 let languageNeedsConfirmation =
                     !app.language.recordingSelection.effectiveLocaleWasChosenExplicitly
-                if languageNeedsConfirmation {
-                    Text("Language not confirmed")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                let pillTint: Color = (languageNeedsConfirmation || needsAppleSpeechModel)
+                    ? Steno.Colors.uncertain
+                    : Steno.Colors.brand
+
+                HStack(spacing: 10) {
+                    Menu {
+                        if languageNeedsConfirmation {
+                            Button {
+                                Task { await app.setLanguage(app.language.locale.identifier) }
+                            } label: {
+                                Label("Confirm \(app.language.selectedDisplayName)", systemImage: "checkmark.circle")
+                            }
+                            Divider()
+                        }
+                        ForEach(app.language.available, id: \.identifier) { locale in
+                            Button {
+                                Task { await app.setLanguage(locale.identifier) }
+                            } label: {
+                                if locale.identifier.caseInsensitiveCompare(app.language.locale.identifier) == .orderedSame {
+                                    Label(app.language.displayName(locale), systemImage: "checkmark")
+                                } else {
+                                    Text(app.language.displayName(locale))
+                                }
+                            }
+                        }
+                        Divider()
+                        Button {
+                            router.openSettings(.audioReadiness)
+                        } label: {
+                            Label("Audio readiness", systemImage: "waveform")
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: (languageNeedsConfirmation || needsAppleSpeechModel) ? "exclamationmark.circle.fill" : "globe")
+                                .font(.caption.weight(.semibold))
+                            Text(app.language.selectedDisplayName)
+                                .font(.subheadline.weight(.medium))
+                                .lineLimit(1)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .foregroundStyle(pillTint)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(pillTint.opacity(0.12), in: Capsule())
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .disabled(!app.canChangeLanguage || isStartingRecording)
+                    .accessibilityIdentifier("home-transcription-setup")
+
+                    Spacer(minLength: 0)
+
+                    if showsTranscriptionSetupLink {
+                        transcriptionSetupButton
+                    }
                 }
+
                 if needsAppleSpeechModel {
-                    Text("Apple speech model not installed")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                    Text("You can record microphone audio without the Apple speech model.")
-                        .font(.subheadline)
+                    Text("Apple speech model not installed. You can record microphone audio anyway.")
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                 } else if languageNeedsConfirmation {
-                    Text("You can record microphone audio without choosing a language.")
-                        .font(.subheadline)
+                    Text("Language not confirmed. Tap above to confirm before recording.")
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-            }
-
-            if showsTranscriptionSetupLink {
-                transcriptionSetupButton
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -165,21 +215,20 @@ struct HomeView: View {
 
     private var transcriptionSetupButton: some View {
         Button {
-            router.select(.readiness)
+            router.openSettings(.audioReadiness)
         } label: {
-            HStack(spacing: 8) {
+            HStack(spacing: 4) {
                 Text("Audio readiness")
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
                     .accessibilityHidden(true)
             }
-            .font(.subheadline.weight(.semibold))
+            .font(.caption.weight(.semibold))
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
-        .tint(.primary)
-        .accessibilityIdentifier("home-transcription-setup")
+        .tint(.secondary)
     }
 
     private var usesAppleTranscription: Bool {
@@ -257,39 +306,77 @@ struct HomeView: View {
     }
 
     private func library(_ recent: [Meeting]) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("Recent meetings")
-                .font(.system(.title2, design: .serif, weight: .semibold))
-                .accessibilityAddTraits(.isHeader)
-                .padding(.bottom, 12)
-
-            Divider()
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Recent meetings")
+                    .font(.system(.title2, design: .serif, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 8)
+                if sizeClass == .compact, !app.meetings.isEmpty {
+                    Button("See all") {
+                        router.compactTab = .library
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .buttonStyle(.borderless)
+                }
+            }
 
             if recent.isEmpty {
                 Text("Recordings and imports appear here.")
                     .font(Steno.readingBody)
                     .foregroundStyle(.secondary)
-                    .padding(.vertical, 16)
-            }
-
-            ForEach(recent, id: \.id) { meeting in
-                meetingRow(meeting)
-                Divider()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(16)
+                    .background(Steno.Colors.surface, in: RoundedRectangle(cornerRadius: Steno.cardRadius, style: .continuous))
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(recent.enumerated()), id: \.element.id) { index, meeting in
+                        meetingRow(meeting)
+                        if index < recent.count - 1 {
+                            Divider()
+                                .padding(.leading, 16)
+                        }
+                    }
+                }
+                .background(Steno.Colors.surface, in: RoundedRectangle(cornerRadius: Steno.cardRadius, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: Steno.cardRadius, style: .continuous)
+                        .strokeBorder(Steno.Colors.subtleBorder)
+                        .allowsHitTesting(false)
+                }
             }
         }
     }
 
     private func meetingRow(_ meeting: Meeting) -> some View {
-        Button {
+        let folderName = meeting.folderID.flatMap { id in
+            app.folders.first { $0.id == id }?.name
+        }
+        return Button {
             router.select(.meeting(meeting.id))
         } label: {
             HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: 6) {
                     Text(meeting.title)
                         .font(.headline)
                         .foregroundStyle(.primary)
                         .fixedSize(horizontal: false, vertical: true)
                     meetingMetadata(meeting)
+                    if DemoBadge.shouldShow(for: meeting) || folderName != nil || meeting.status == .recording {
+                        HStack(spacing: 6) {
+                            if meeting.status == .recording {
+                                StenoStatusPill(
+                                    String(localized: "Recording"),
+                                    systemImage: "record.circle",
+                                    tint: Steno.Colors.recording
+                                )
+                            }
+                            if let folderName {
+                                StenoStatusPill(folderName, systemImage: "folder", tint: .secondary)
+                            }
+                            DemoBadge(meeting: meeting)
+                        }
+                    }
                 }
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right")
@@ -297,7 +384,8 @@ struct HomeView: View {
                     .foregroundStyle(.tertiary)
                     .accessibilityHidden(true)
             }
-            .padding(.vertical, 12)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 13)
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }

@@ -233,6 +233,45 @@ struct AudioPlaybackModelTests {
         #expect(!model.isBusy)
         #expect(model.errorMessage != nil)
     }
+
+    @Test("cycling playback rate updates the active backend and wraps around")
+    func playbackRateCycling() async {
+        let fixture = PlaybackFixture()
+        await fixture.model.togglePlayback(url: first)
+        #expect(fixture.model.playbackRate == 1.0)
+        #expect(fixture.player.playbackRate == 1.0)
+
+        fixture.model.cyclePlaybackRate()
+        #expect(fixture.model.playbackRate == 1.25)
+        #expect(fixture.player.playbackRate == 1.25)
+
+        fixture.model.cyclePlaybackRate()
+        #expect(fixture.model.playbackRate == 1.5)
+        fixture.model.cyclePlaybackRate()
+        #expect(fixture.model.playbackRate == 2.0)
+        fixture.model.cyclePlaybackRate()
+        #expect(fixture.model.playbackRate == 1.0)
+    }
+
+    @Test("skipping clamps within track bounds and play(url:at:) starts and seeks")
+    func skipAndPlayAtTimestamp() async {
+        let fixture = PlaybackFixture()
+        fixture.player.duration = 60
+
+        await fixture.model.play(url: first, at: 20)
+        #expect(fixture.model.isPlaying)
+        #expect(fixture.model.currentTime == 20)
+        #expect(fixture.player.currentTime == 20)
+
+        fixture.model.skip(by: 15)
+        #expect(fixture.model.currentTime == 35)
+
+        fixture.model.skip(by: 100)
+        #expect(fixture.model.currentTime == 60)
+
+        fixture.model.skip(by: -100)
+        #expect(fixture.model.currentTime == 0)
+    }
 }
 
 @MainActor
@@ -278,6 +317,7 @@ private final class PlaybackFixture {
 private final class PlaybackBackendFake: AudioPlaybackBackend {
     var currentTime: TimeInterval = 0
     var duration: TimeInterval = 10
+    var playbackRate: Float = 1.0
     var completion: (@MainActor @Sendable (String?) -> Void)?
     var startSucceeds = true
     var playCount = 0

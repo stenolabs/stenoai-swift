@@ -2,6 +2,13 @@ import Foundation
 import Observation
 import StenoDomain
 
+/// Top-level tabs used in compact width (iPhone).
+enum CompactTab: Hashable {
+    case home
+    case library
+    case chat
+}
+
 /// Window-local navigation and inspector state.
 ///
 /// Each `ContentView` instance owns its own router, so two iPad windows never
@@ -15,12 +22,25 @@ final class NavigationRouter {
             if oldValue != selection { selectionRevision += 1 }
         }
     }
+    var compactTab: CompactTab = .home
+    var isSettingsPresented = false
+    var settingsDestination: SettingsDestination?
     private(set) var selectionRevision: UInt64 = 0
     var isInspectorPresented = false
     var isSidebarSearchPresented = false
     var meetingActionAlert: MeetingActionAlert?
     private(set) var transcriptSearchFocusRequest: UInt64 = 0
     private var transcriptSearchHost: (meetingID: MeetingID, id: UUID)?
+
+    func openSettings(_ destination: SettingsDestination? = nil) {
+        settingsDestination = destination
+        isSettingsPresented = true
+    }
+
+    func dismissSettings() {
+        isSettingsPresented = false
+        settingsDestination = nil
+    }
 
     var selectedMeetingID: MeetingID? {
         guard case .meeting(let id) = selection else { return nil }
