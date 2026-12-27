@@ -4,6 +4,21 @@ import Testing
 
 @Suite("Template domain")
 struct TemplateDomainTests {
+    @Test("basic summary is one versioned generated section outside the gallery")
+    func basicSummaryDefinition() {
+        let template = Template.basicSummary
+
+        #expect(template.id == "org.steno.basic-summary.v1")
+        #expect(template.version == 1)
+        #expect(template.sections.map(\.id) == ["summary"])
+        #expect(template.generatedSections == template.sections)
+
+        let catalog = TemplateCatalog()
+        #expect(catalog.resolve(id: template.id) == nil)
+        #expect(!catalog.resolvedEntries().contains { $0.template.id == template.id })
+        #expect(catalog.resolvedDefault() == .meetingMinutes)
+    }
+
     @Test("meeting-minutes template defines the five required sections")
     func meetingMinutesSections() {
         let template = Template.meetingMinutes

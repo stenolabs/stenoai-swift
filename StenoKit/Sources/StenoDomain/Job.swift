@@ -120,6 +120,7 @@ public struct Job: Codable, Equatable, Sendable {
         case templateRenderInputChanged
         case templateRenderPinsRequired
         case textModelEndpointConfigurationIncomplete
+        case textModelLimitedInBackground
     }
 }
 

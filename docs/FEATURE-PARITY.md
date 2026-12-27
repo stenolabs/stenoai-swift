@@ -106,7 +106,8 @@ Any outstanding hardware or visual verification is stated on the item or in its 
 - [x] (M4) Title generation suggestion with apply/dismiss persistence.
 - [x] (M5) Optional external LLM providers with native dialects for Ollama, LM Studio, OpenAI, Anthropic, and Bedrock, plus a conservative OpenAI-compatible fallback. Providers are never contacted automatically, selection is pinned to the job, and the provider remains visible on the report. Real tests passed with LM Studio/MLX Gemma 4 and Ollama/Gemma 4 on Mac and iPad Simulator. Cloud contracts were verified locally with HTTP fixtures, without paid cloud requests.
 - [x] Ask bar during recording (chat over finalized segments only, bounded single-query transport) and title suggestions from Apple Foundation Models.
-- [ ] Legacy parity for optional automatic report generation after successful final transcription remains open and must retain the explicitly pinned model choice and external-disclosure consent.
+- [x] iOS: template choice per report, a default template, and optional automatic minutes after the final transcript (off by default, on-device model only, silent local notification while Steno is not in front).
+- [ ] Legacy parity for optional automatic report generation after successful final transcription remains open on macOS and must retain the explicitly pinned model choice and external-disclosure consent.
 - [ ] Legacy parity for Whisper fallback outside the locally available Apple Speech language set remains open and requires explicit installation, provenance, and bounded Apple Silicon evaluation.
 - [x] Global chat across all notes: Library Chat window over every meeting's latest report + notes (bounded newest-first context, persisted sessions, OutboundDisclosure consent for external endpoints).
 - Intentionally omitted: bundling and managing an Ollama process.

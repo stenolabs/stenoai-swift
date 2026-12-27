@@ -13,27 +13,43 @@ import SwiftUI
 struct RecordingStrip: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    /// Called when the user wants to get back to the recording screen.
-    let returnToRecording: () -> Void
+    let router: NavigationRouter
 
     var body: some View {
         let axis = IOSAdaptiveStackAxis.axis(for: dynamicTypeSize)
         Group {
             if axis == .horizontal {
                 horizontalContents
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .stenoGlassCapsule(tint: app.recording.isSilenceAlarming ? Steno.Colors.error.opacity(0.18) : nil)
             } else {
                 verticalContents
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .stenoGlassCard(
+                        cornerRadius: Steno.Metrics.pillRadius,
+                        tint: app.recording.isSilenceAlarming ? Steno.Colors.error.opacity(0.18) : nil
+                    )
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background(.bar)
-        .overlay(alignment: .bottom) { Divider() }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .shadow(color: Color.black.opacity(0.08), radius: 10, y: 4)
     }
 
     private var horizontalContents: some View {
         HStack(spacing: 12) {
-            recordingStatus
+            Button {
+                router.select(.recording)
+            } label: {
+                recordingStatus
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(RecordingAccessibilityPresentation.backLabel))
+            .accessibilityHint(Text(RecordingAccessibilityPresentation.backHint))
+
             Spacer(minLength: 8)
             actions(axis: .horizontal)
         }
@@ -46,7 +62,21 @@ struct RecordingStrip: View {
         }
     }
 
+    @ViewBuilder
     private var recordingStatus: some View {
+        if app.recording.state == .preparing {
+            HStack(spacing: 12) {
+                ProgressView().accessibilityHidden(true)
+                Text("Starting recording…")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+        } else {
+            activeRecordingStatus
+        }
+    }
+
+    private var activeRecordingStatus: some View {
         HStack(spacing: 12) {
             Circle()
                 .fill(dotColor)
@@ -85,13 +115,16 @@ struct RecordingStrip: View {
             verticalAlignment: .leading
         ) {
             backButton
-            stopButton
+            if app.recording.isActive {
+                stopButton
+            }
         }
     }
 
     private var backButton: some View {
-        Button("Back", action: returnToRecording)
+        Button("Open") { router.select(.recording) }
             .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
             .controlSize(.small)
             .accessibilityLabel(Text(RecordingAccessibilityPresentation.backLabel))
             .accessibilityHint(Text(RecordingAccessibilityPresentation.backHint))
@@ -100,10 +133,12 @@ struct RecordingStrip: View {
 
     private var stopButton: some View {
         Button("Stop") {
-            Task { await app.recording.stop() }
+            Task { await StenoCommandActions(model: app).stop(in: router) }
         }
         .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.capsule)
         .controlSize(.small)
+        .disabled(!app.recording.canStop)
         .tint(.red)
         .accessibilityLabel(Text(RecordingAccessibilityPresentation.stopLabel))
         .accessibilityHint(Text(RecordingAccessibilityPresentation.stopHint))

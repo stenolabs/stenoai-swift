@@ -11,21 +11,28 @@ struct StenoCommandState {
     let libraryReady: Bool
     let recordingState: RecordingModel.State
     let recordingReadyForNewRecording: Bool
+    let canStopRecording: Bool
     let canEditAnnotations: Bool
     let hasSelectedMeeting: Bool
+    let transcriptSearchIsAvailable: Bool
 
     init(
         libraryReady: Bool,
         recordingState: RecordingModel.State,
         recordingReadyForNewRecording: Bool,
+        canStopRecording: Bool? = nil,
         canEditAnnotations: Bool,
-        hasSelectedMeeting: Bool
+        hasSelectedMeeting: Bool,
+        transcriptSearchIsAvailable: Bool = true
     ) {
         self.libraryReady = libraryReady
         self.recordingState = recordingState
         self.recordingReadyForNewRecording = recordingReadyForNewRecording
+        self.canStopRecording = canStopRecording
+            ?? (recordingState == .recording || recordingState == .preparing)
         self.canEditAnnotations = canEditAnnotations
         self.hasSelectedMeeting = hasSelectedMeeting
+        self.transcriptSearchIsAvailable = transcriptSearchIsAvailable
     }
 
     @MainActor
@@ -34,22 +41,15 @@ struct StenoCommandState {
             libraryReady: model.isReady,
             recordingState: model.recording.state,
             recordingReadyForNewRecording: model.canStartRecording,
+            canStopRecording: model.recording.canStop,
             canEditAnnotations: model.recording.canEditAnnotations,
-            hasSelectedMeeting: router?.selectedMeetingID != nil
+            hasSelectedMeeting: router?.selectedMeetingID != nil,
+            transcriptSearchIsAvailable: router?.canFocusTranscriptSearch == true
         )
     }
 
     var canStartRecording: Bool {
         libraryReady && recordingReadyForNewRecording
-    }
-
-    var canStopRecording: Bool {
-        switch recordingState {
-        case .preparing, .recording:
-            return true
-        case .idle, .interrupted, .failed:
-            return false
-        }
     }
 
     var canMark: Bool {
@@ -61,21 +61,21 @@ struct StenoCommandState {
     }
 
     var canFindInTranscript: Bool {
-        hasSelectedMeeting
+        hasSelectedMeeting && transcriptSearchIsAvailable
     }
 }
 
 @MainActor
 struct StenoCommandActions {
     private let startAction: () async -> Void
-    private let stopAction: () async -> Void
+    private let stopAction: () async -> MeetingID?
     private let markAction: () async -> Void
     private let createDraftAction: () async -> MeetingID?
     private let reloadMeetingsAction: () async -> Void
 
     init(
         start: @escaping () async -> Void,
-        stop: @escaping () async -> Void,
+        stop: @escaping () async -> MeetingID?,
         mark: @escaping () async -> Void,
         createDraft: @escaping () async -> MeetingID?,
         reloadMeetings: @escaping () async -> Void
@@ -105,8 +105,12 @@ struct StenoCommandActions {
         await reloadMeetingsAction()
     }
 
-    func stop() async {
-        await stopAction()
+    func stop(in router: NavigationRouter?) async {
+        let selectionRevision = router?.selectionRevision
+        guard let meetingID = await stopAction(),
+              let router, router.selectionRevision == selectionRevision
+        else { return }
+        router.select(.meeting(meetingID))
     }
 
     func mark() async {
@@ -147,13 +151,16 @@ struct StenoCommands: Commands {
     var body: some Commands {
         CommandMenu("Recording") {
             Button("Start Recording") {
+                guard state.canStartRecording else { return }
+                router?.select(.recording)
                 Task { await actions.start() }
             }
             .keyboardShortcut("r")
             .disabled(!state.canStartRecording)
 
             Button("Stop Recording") {
-                Task { await actions.stop() }
+                let destinationRouter = router
+                Task { await actions.stop(in: destinationRouter) }
             }
             .keyboardShortcut(".", modifiers: [.command])
             .disabled(!state.canStopRecording)
@@ -176,11 +183,9 @@ struct StenoCommands: Commands {
 
         CommandGroup(after: .textEditing) {
             Button("Find in Transcript") {
+                guard state.canFindInTranscript else { return }
                 actions.focusTranscriptSearch(in: router)
             }
-            // `.searchable` owns the native Cmd-F command on iPadOS. Adding
-            // a second SwiftUI shortcut here makes UIKit report duplicate
-            // `find:` commands and leaves dispatch undefined.
             .disabled(!state.canFindInTranscript)
         }
     }

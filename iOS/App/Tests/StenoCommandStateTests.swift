@@ -11,8 +11,8 @@ struct StenoCommandStateTests {
         _ = StenoCommandActions(model: AppModel())
     }
 
-    @Test("stop includes preparing but marker does not")
-    func stopIncludesPreparingButMarkerDoesNot() {
+    @Test("stop is available while a recording starts, the marker is not")
+    func stopIsAvailableWhilePreparing() {
         let preparing = StenoCommandState(
             libraryReady: true,
             recordingState: .preparing,
@@ -103,6 +103,27 @@ struct StenoCommandStateTests {
         #expect(selectedMeeting.canFindInTranscript)
     }
 
+    @Test("find in transcript requires an available detail and yields to sidebar search")
+    @MainActor
+    func findInTranscriptRequiresAvailableDetail() {
+        let model = AppModel()
+        let router = NavigationRouter()
+        let meetingID = MeetingID(rawValue: UUID())
+        let hostID = UUID()
+        router.select(.meeting(meetingID))
+
+        #expect(!StenoCommandState(model: model, router: router).canFindInTranscript)
+        router.updateTranscriptSearchHost(UUID(), meetingID: MeetingID(rawValue: UUID()))
+        #expect(!StenoCommandState(model: model, router: router).canFindInTranscript)
+
+        router.updateTranscriptSearchHost(hostID, meetingID: meetingID)
+        router.updateTranscriptSearchHost(UUID(), meetingID: nil)
+        #expect(StenoCommandState(model: model, router: router).canFindInTranscript)
+
+        router.isSidebarSearchPresented = true
+        #expect(!StenoCommandState(model: model, router: router).canFindInTranscript)
+    }
+
     @Test("find in transcript targets only the focused window router")
     @MainActor
     func findInTranscriptTargetsFocusedRouter() {
@@ -110,7 +131,7 @@ struct StenoCommandStateTests {
         let second = NavigationRouter()
         let actions = StenoCommandActions(
             start: {},
-            stop: {},
+            stop: { nil },
             mark: {},
             createDraft: { nil },
             reloadMeetings: {}
@@ -128,12 +149,12 @@ struct StenoCommandStateTests {
     func newMeetingKeepsRouterCapturedBeforeAwait() async {
         let first = NavigationRouter()
         let second = NavigationRouter()
-        let draft = ControlledDraftCreation()
+        let draft = ControlledMeetingAction()
         let actions = StenoCommandActions(
             start: {},
-            stop: {},
+            stop: { nil },
             mark: {},
-            createDraft: { await draft.create() },
+            createDraft: { await draft.complete() },
             reloadMeetings: {}
         )
         var focusedRouter: NavigationRouter? = first
@@ -164,7 +185,7 @@ struct StenoCommandStateTests {
                 await Task.yield()
                 events.append("start completed")
             },
-            stop: {},
+            stop: { nil },
             mark: {},
             createDraft: { nil },
             reloadMeetings: { events.append("reload") }
@@ -179,27 +200,61 @@ struct StenoCommandStateTests {
     @MainActor
     func stopDoesNotDuplicateAppModelsOwnReload() async {
         var events: [String] = []
+        let router = NavigationRouter()
+        router.select(.recording)
         let actions = StenoCommandActions(
             start: {},
-            stop: { events.append("stop") },
+            stop: {
+                events.append("stop")
+                return nil
+            },
             mark: {},
             createDraft: { nil },
             reloadMeetings: { events.append("reload") }
         )
 
-        await actions.stop()
+        await actions.stop(in: router)
 
         #expect(events == ["stop"])
+        #expect(router.selection == .recording)
+    }
+
+    @Test("stop completion opens the saved meeting only in the requesting window", arguments: [false, true])
+    @MainActor
+    func stopCompletionUsesTheRequestingRoute(navigatesDuringStop: Bool) async {
+        let first = NavigationRouter()
+        first.select(.recording)
+        let second = NavigationRouter()
+        let saved = ControlledMeetingAction()
+        let actions = StenoCommandActions(
+            start: {},
+            stop: { await saved.complete() },
+            mark: {},
+            createDraft: { nil },
+            reloadMeetings: {}
+        )
+
+        let task = Task { await actions.stop(in: first) }
+        await saved.waitUntilEntered()
+        if navigatesDuringStop {
+            first.select(.home)
+            first.select(.recording)
+        }
+        await saved.release()
+        await task.value
+
+        #expect(first.selection == (navigatesDuringStop ? .recording : .meeting(saved.meetingID)))
+        #expect(second.selection == .home)
     }
 }
 
-private actor ControlledDraftCreation {
+private actor ControlledMeetingAction {
     nonisolated let meetingID = MeetingID()
 
     private var entered = false
     private var continuation: CheckedContinuation<Void, Never>?
 
-    func create() async -> MeetingID? {
+    func complete() async -> MeetingID? {
         entered = true
         await withCheckedContinuation { continuation = $0 }
         return meetingID

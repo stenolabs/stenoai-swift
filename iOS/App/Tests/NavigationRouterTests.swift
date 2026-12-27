@@ -122,4 +122,47 @@ struct NavigationRouterTests {
         #expect(router.meetingActionAlert?.title == MeetingActionCopy.deletionFailureTitle)
         #expect(router.meetingActionAlert?.message == "The meeting stayed in the library.")
     }
+
+    @Test("settings presentation and deep-link destination stay window local")
+    func settingsPresentationIsWindowLocal() {
+        let first = NavigationRouter()
+        let second = NavigationRouter()
+
+        first.openSettings(.audioReadiness)
+
+        #expect(first.isSettingsPresented)
+        #expect(first.settingsDestination == .audioReadiness)
+        #expect(!second.isSettingsPresented)
+        #expect(second.settingsDestination == nil)
+
+        first.dismissSettings()
+
+        #expect(!first.isSettingsPresented)
+        #expect(first.settingsDestination == nil)
+    }
+
+    @Test("the layout is held until the last editor is closed")
+    func holdsLayoutForEveryEditor() {
+        let router = NavigationRouter()
+        router.holdLayout(true, for: .participants)
+        router.holdLayout(true, for: .speakerReview)
+
+        router.holdLayout(false, for: .participants)
+        #expect(router.holdsLayout)
+
+        router.holdLayout(false, for: .speakerReview)
+        #expect(!router.holdsLayout)
+    }
+
+    @Test("settings destinations map only from configuration sidebar items")
+    func settingsDestinationMapping() {
+        #expect(SettingsDestination(sidebarItem: .readiness) == .audioReadiness)
+        #expect(SettingsDestination(sidebarItem: .transcriptionModels) == .transcriptionModels)
+        #expect(SettingsDestination(sidebarItem: .languageModels) == .languageModels)
+        #expect(SettingsDestination(sidebarItem: .demoData) == .demoData)
+        #expect(SettingsDestination(sidebarItem: .home) == nil)
+        #expect(SettingsDestination(sidebarItem: .chat) == nil)
+        #expect(SettingsDestination(sidebarItem: .recording) == nil)
+        #expect(SettingsDestination(sidebarItem: .meeting(MeetingID())) == nil)
+    }
 }

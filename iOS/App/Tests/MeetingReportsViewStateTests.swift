@@ -9,8 +9,12 @@ import Testing
 struct MeetingReportsViewStateTests {
     @Test("button title follows immutable report presence")
     func buttonTitles() {
-        #expect(english(MeetingReportsViewState.actionTitle(hasReport: false)) == "Generate minutes")
+        #expect(english(MeetingReportsViewState.actionTitle(hasReport: false)) == "Generate summary")
         #expect(english(MeetingReportsViewState.actionTitle(hasReport: true)) == "Regenerate")
+        #expect(
+            english(MeetingReportsViewState.actionTitle(hasReport: false, format: .fullMinutes))
+                == "Generate minutes"
+        )
     }
 
     @Test(

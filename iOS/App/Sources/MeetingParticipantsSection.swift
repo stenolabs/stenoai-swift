@@ -10,6 +10,7 @@ struct MeetingParticipantsSection: View {
     @Environment(AppModel.self) private var app
     let meeting: Meeting?
     let review: MeetingReviewData?
+    let router: NavigationRouter
 
     @State private var allPersons: [Person] = []
     @State private var loadState = MeetingParticipantsLoadState()
@@ -105,6 +106,10 @@ struct MeetingParticipantsSection: View {
                 )
             }
         }
+        .onChange(of: isShowingEditor) { _, isEditing in
+            router.holdLayout(isEditing, for: .participants)
+        }
+        .onDisappear { router.holdLayout(false, for: .participants) }
         .sheet(isPresented: $isShowingEditor) {
             if let meeting {
                 MeetingParticipantEditorSheet(meetingID: meeting.id)

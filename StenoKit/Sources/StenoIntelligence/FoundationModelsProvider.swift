@@ -127,6 +127,8 @@ public struct FoundationModelsProvider: StructuredTextModelProvider {
             throw CancellationError()
         } catch TextModelProviderError.contextWindowExceeded {
             throw TextModelProviderError.contextWindowExceeded
+        } catch TextModelProviderError.limitedInBackground {
+            throw TextModelProviderError.limitedInBackground
         } catch {
             // Guided Generation scheitert gelegentlich nicht deterministisch
             // (abgeschnittene oder deformierte Ausgabe); genau ein frischer
@@ -149,6 +151,9 @@ public struct FoundationModelsProvider: StructuredTextModelProvider {
         } catch {
             if Self.isContextWindowError(error) {
                 throw TextModelProviderError.contextWindowExceeded
+            }
+            if Self.isBackgroundLimitError(error) {
+                throw TextModelProviderError.limitedInBackground
             }
             throw error
         }
@@ -230,6 +235,14 @@ public struct FoundationModelsProvider: StructuredTextModelProvider {
             return true
         }
         return false
+    }
+
+    /// Apple raises this one only for apps in the background.
+    static func isBackgroundLimitError(_ error: any Error) -> Bool {
+        guard case LanguageModelSession.GenerationError.rateLimited = error else {
+            return false
+        }
+        return true
     }
 
     /// Millisekunden statt der vollen Fliesskommadarstellung: eine

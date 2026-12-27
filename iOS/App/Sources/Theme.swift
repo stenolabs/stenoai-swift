@@ -23,6 +23,12 @@ enum Steno {
         /// only as a small marker next to a name, never as a surface and never
         /// as text colour: colour carries no information on its own here.
         static let speakers: [Color] = (1...8).map { Color("Speaker\($0)") }
+
+        /// Semantic surfaces for grouped cards, elevated bars, and subtle outlines.
+        static let canvas = Color(uiColor: .systemGroupedBackground)
+        static let surface = Color(uiColor: .secondarySystemGroupedBackground)
+        static let elevatedSurface = Color(uiColor: .tertiarySystemGroupedBackground)
+        static let subtleBorder = Color.primary.opacity(0.08)
     }
 
     enum Space {
@@ -31,11 +37,94 @@ enum Steno {
         static let m: CGFloat = 12
         static let l: CGFloat = 16
         static let xl: CGFloat = 20
+        static let xxl: CGFloat = 28
     }
 
-    static let cardRadius: CGFloat = 10
+    enum Metrics {
+        /// Comfortable reading measure for transcripts, notes, and chat.
+        static let readableWidth: CGFloat = 720
+        static let pillRadius: CGFloat = 20
+        static let heroRadius: CGFloat = 22
+        static let minTouchTarget: CGFloat = 44
+    }
+
+    static let cardRadius: CGFloat = 14
     /// Native body metrics preserve legibility across every Dynamic Type size.
     static let readingBody = Font.body
+}
+
+/// Applies an iOS 26 Liquid Glass surface with an automatic opaque fallback
+/// when Reduce Transparency is enabled.
+private struct StenoGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    let shape: S
+    let tint: Color?
+
+    func body(content: Content) -> some View {
+        if reduceTransparency {
+            content
+                .background(Steno.Colors.surface, in: shape)
+                .overlay {
+                    shape
+                        .strokeBorder(Steno.Colors.subtleBorder)
+                        .allowsHitTesting(false)
+                }
+        } else {
+            if let tint {
+                content
+                    .glassEffect(.regular.tint(tint), in: shape)
+            } else {
+                content
+                    .glassEffect(.regular, in: shape)
+            }
+        }
+    }
+}
+
+extension View {
+    func stenoGlassCard(
+        cornerRadius: CGFloat = Steno.Metrics.pillRadius,
+        tint: Color? = nil
+    ) -> some View {
+        modifier(StenoGlassSurfaceModifier(
+            shape: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous),
+            tint: tint
+        ))
+    }
+
+    func stenoGlassCapsule(tint: Color? = nil) -> some View {
+        modifier(StenoGlassSurfaceModifier(shape: Capsule(), tint: tint))
+    }
+}
+
+/// Compact metadata or status pill used across Home, Recording, and Meeting Detail.
+struct StenoStatusPill: View {
+    let text: String
+    let systemImage: String?
+    let tint: Color
+
+    init(_ text: String, systemImage: String? = nil, tint: Color = .secondary) {
+        self.text = text
+        self.systemImage = systemImage
+        self.tint = tint
+    }
+
+    var body: some View {
+        HStack(spacing: 5) {
+            if let systemImage {
+                Image(systemName: systemImage)
+                    .font(.caption.weight(.semibold))
+                    .accessibilityHidden(true)
+            }
+            Text(text)
+                .font(.caption.weight(.medium))
+                .lineLimit(1)
+        }
+        .foregroundStyle(tint)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(tint.opacity(0.12), in: Capsule())
+    }
 }
 
 extension Steno.Colors {

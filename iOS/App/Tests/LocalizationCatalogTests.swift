@@ -97,6 +97,11 @@ struct LocalizationCatalogTests {
                 == "Der ausgewählte Protokolltext wird an die gewählte App oder den gewählten Dienst übergeben. Audio, Stimmbelege und Einbettungen sind nicht enthalten."
         )
 
+        #expect(localized(MinutesReadyNotifier.title, locale: german) == "Protokoll fertig")
+        #expect(
+            ReportTemplatePresentation.name(.salesCall, locale: german) == "Verkaufsgespräch"
+        )
+
         let running = try #require(MeetingJobPresentation.make([
             Job(kind: .finalASR, meetingID: MeetingID(), status: .running)
         ]))

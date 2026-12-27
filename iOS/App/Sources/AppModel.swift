@@ -222,6 +222,8 @@ final class AppModel {
     let transcriptionModelInstaller: IOSModelInstallationState
 
     private(set) var runtime: PipelineRuntime?
+    /// Changes whenever minutes were given another attempt, for open views.
+    var minutesRetryCount = 0
     private var folderStore: FolderStore?
     /// Monotonically identifies the paired runtime and folder index.
     ///
@@ -610,6 +612,7 @@ final class AppModel {
         } catch {
             reportStartupWarning(.missingModelRequeue(error.localizedDescription))
         }
+        await retryMinutesLimitedInBackground()
         await diarizationModels.refresh(for: language.locale)
         await transcriptionModelInstaller.refresh(for: language.locale)
         if let message = Self.pipelineStartupWarningMessage(
@@ -807,6 +810,7 @@ final class AppModel {
 
     var canStartRecording: Bool {
         recording.canRecord
+            && !recording.isActive
             && !runtimeTransitionBarrierIsActive
             && !runtimeChanges.isRunning
             && bootstrapTask == nil
@@ -911,10 +915,12 @@ final class AppModel {
         scheduleRuntimeRecoveryAfterRecording(RuntimeRecoveryIntent(recovery))
     }
 
-    func stopRecording() async {
-        await recording.stop()
+    func stopRecording() async -> MeetingID? {
+        guard recording.isActive else { return nil }
+        let meetingID = await recording.stop()
         await reloadMeetings()
         await recordingDidBecomeIdle()
+        return meetingID
     }
 
     func allowAndInstallDiarizationModels() async {
@@ -1999,7 +2005,11 @@ final class AppModel {
                 modelCacheDirectory: try LibraryLocation.modelCacheURL()
             ),
             textModelProviderResolver: textModelProviderResolver,
-            locale: locale
+            locale: locale,
+            reportHooks: PipelineReportHooks(
+                automaticTemplateID: { AutomaticMinutes.templateID(for: $0) },
+                didFinishReport: { _ in await MinutesReadyNotifier.minutesReady() }
+            )
         )
     }
 

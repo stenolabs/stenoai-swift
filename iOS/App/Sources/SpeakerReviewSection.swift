@@ -43,6 +43,7 @@ struct SpeakerReviewSection: View {
     let meetingID: MeetingID
     let review: MeetingReviewData?
     let isDemoMeeting: Bool
+    let router: NavigationRouter
 
     @State private var newPersonContext: NewPersonReviewContext?
     @State private var newPersonName = ""
@@ -89,6 +90,10 @@ struct SpeakerReviewSection: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .disabled(app.isReviewBusy(meetingID))
+        .onChange(of: newPersonContext != nil) { _, isEditing in
+            router.holdLayout(isEditing, for: .speakerReview)
+        }
+        .onDisappear { router.holdLayout(false, for: .speakerReview) }
         .sheet(item: $newPersonContext) { context in
             newPersonSheet(context)
         }

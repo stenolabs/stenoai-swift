@@ -9,6 +9,55 @@ import Testing
 
 @Suite("iPad meeting reports integration")
 struct MeetingReportsIntegrationTests {
+    @Test("external confirmation is scoped to the original endpoint, revision, and meeting view")
+    @MainActor
+    func externalConfirmationRejectsChangedInputs() async throws {
+        let fixture = try await ReportFixture.make()
+        defer { fixture.remove() }
+        let preflight = try await fixture.app.reportPreflight(for: fixture.meetingID)
+        var identity = ViewIdentityGeneration<MeetingID>()
+        let source = MeetingReportGenerationRequest.Source(
+            token: identity.begin(fixture.meetingID),
+            revisionID: fixture.revisionID,
+            runtimeGeneration: 1
+        )
+        let endpoint = TextModelEndpointSnapshot(
+            id: UUID(),
+            name: "Endpoint",
+            baseURL: URL(string: "https://models.example.test/v1")!,
+            modelID: "model-v1",
+            requiresAPIKey: true
+        )
+        let request = MeetingReportGenerationRequest(
+            source: source,
+            preflight: preflight,
+            endpoint: endpoint
+        )
+        #expect(request.matches(source: source, preflight: preflight, endpoint: endpoint))
+        #expect(!request.matches(source: source, preflight: preflight, endpoint: nil))
+        #expect(!request.matches(source: source, preflight: preflight, endpoint: endpoint, format: .fullMinutes))
+        let reconfigured = TextModelEndpointSnapshot(
+            id: endpoint.id,
+            name: endpoint.name,
+            baseURL: endpoint.baseURL,
+            modelID: "model-v2",
+            requiresAPIKey: true
+        )
+        #expect(!request.matches(source: source, preflight: preflight, endpoint: reconfigured))
+        let newRevision = MeetingReportGenerationRequest.Source(
+            token: source.token,
+            revisionID: RevisionID(),
+            runtimeGeneration: source.runtimeGeneration
+        )
+        #expect(!request.matches(source: newRevision, preflight: preflight, endpoint: endpoint))
+        let differentMeeting = MeetingReportGenerationRequest.Source(
+            token: identity.begin(MeetingID()),
+            revisionID: source.revisionID,
+            runtimeGeneration: source.runtimeGeneration
+        )
+        #expect(!request.matches(source: differentMeeting, preflight: preflight, endpoint: endpoint))
+    }
+
     @Test("preflight reports all outbound data classes")
     @MainActor
     func preflightReportsOutboundClasses() async throws {
@@ -73,6 +122,42 @@ struct MeetingReportsIntegrationTests {
         #expect(job.textModelEndpointID == endpointID)
         #expect(job.textModelEndpointSnapshot == endpointSnapshot)
         #expect(job.templateRenderInputFingerprint == preflight.inputFingerprint)
+    }
+
+    @Test("basic summary uses the default provider and persists its template, revision and engine")
+    @MainActor
+    func basicSummaryRendersThroughDefaultProvider() async throws {
+        let sourceLocale = try MeetingSourceLocale(localeIdentifier: "de_DE", origin: .explicit)
+        let fixture = try await ReportFixture.make(sourceLocale: sourceLocale)
+        defer { fixture.remove() }
+        let preflight = try await fixture.app.reportPreflight(for: fixture.meetingID)
+
+        let job = try await fixture.app.requestMeetingMinutes(
+            meetingID: fixture.meetingID,
+            textModelEndpointID: nil,
+            templateID: Template.basicSummary.id,
+            preflight: preflight
+        )
+        #expect(job.templateID == Template.basicSummary.id)
+        #expect(job.revisionID == fixture.revisionID)
+        #expect(job.textModelEndpointID == nil)
+        #expect(job.textModelEndpointSnapshot == nil)
+        #expect(job.templateRenderInputFingerprint == preflight.inputFingerprint)
+
+        await fixture.coordinator.start()
+        try await fixture.coordinator.waitUntilIdle()
+        await fixture.coordinator.stop()
+
+        let snapshot = try await fixture.app.reportsSnapshot(for: fixture.meetingID)
+        let report = try #require(snapshot.reports.first)
+        #expect(snapshot.reports.count == 1)
+        #expect(snapshot.jobs.first?.status == .finished)
+        #expect(report.runID == PipelineRunIdentity.runID(for: job))
+        #expect(report.result.template == .basicSummary)
+        #expect(report.result.revisionID == fixture.revisionID)
+        #expect(report.result.engine == fixture.provider.descriptor)
+        #expect(report.result.markdown == "## Summary\n\nfixture")
+        #expect(await fixture.provider.lastOutputLocale() == "de-DE")
     }
 
     @Test("a preflight for another meeting never enqueues")
@@ -352,7 +437,8 @@ private struct ReportFixture {
 
     @MainActor
     static func make(
-        metadata: MeetingMetadata? = nil
+        metadata: MeetingMetadata? = nil,
+        sourceLocale: MeetingSourceLocale? = nil
     ) async throws -> ReportFixture {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(
             "Steno-iPad-report-\(UUID().uuidString)",
@@ -362,7 +448,8 @@ private struct ReportFixture {
         let meeting = try await library.createMeeting(
             title: "Report",
             status: .ready,
-            metadata: metadata
+            metadata: metadata,
+            sourceLocale: sourceLocale
         )
         let person = Person(displayName: "Ada Lovelace")
         let identityStore = try IdentityStore(layout: library.layout)
@@ -480,6 +567,7 @@ private actor ReportTextModelProvider: StructuredTextModelProvider {
         safetyTokens: 0
     )
     private var calls = 0
+    private var outputLocale: String?
 
     func inputTokenCount(
         template: Template,
@@ -495,12 +583,14 @@ private actor ReportTextModelProvider: StructuredTextModelProvider {
         context: RenderContext
     ) async throws -> StructuredTemplateOutput {
         calls += 1
+        outputLocale = context.outputLocaleIdentifier
         return StructuredTemplateOutput(sections: template.generatedSections.map {
             StructuredTemplateSection(sectionID: $0.id, markdown: "fixture")
         })
     }
 
     func callCount() -> Int { calls }
+    func lastOutputLocale() -> String? { outputLocale }
 }
 
 private func seedReview(

@@ -1,5 +1,13 @@
+import Foundation
 import Observation
 import StenoDomain
+
+/// Top-level tabs used in compact width (iPhone).
+enum CompactTab: Hashable {
+    case home
+    case library
+    case chat
+}
 
 /// Window-local navigation and inspector state.
 ///
@@ -9,14 +17,59 @@ import StenoDomain
 @MainActor
 @Observable
 final class NavigationRouter {
-    var selection: SidebarItem? = .home
+    var selection: SidebarItem? = .home {
+        didSet {
+            if oldValue != selection { selectionRevision += 1 }
+        }
+    }
+    var compactTab: CompactTab = .home
+    var isSettingsPresented = false
+    var settingsDestination: SettingsDestination?
+    private(set) var selectionRevision: UInt64 = 0
     var isInspectorPresented = false
+    /// While set, the window keeps its layout when its width changes. Swapping
+    /// tabs for columns would discard what is being typed in a sheet.
+    var holdsLayout: Bool { !layoutHolders.isEmpty }
+    private var layoutHolders: Set<LayoutHolder> = []
+
+    enum LayoutHolder: Hashable {
+        case meeting, participants, speakerReview
+    }
+
+    func holdLayout(_ holds: Bool, for holder: LayoutHolder) {
+        if holds { layoutHolders.insert(holder) } else { layoutHolders.remove(holder) }
+    }
+    var isSidebarSearchPresented = false
     var meetingActionAlert: MeetingActionAlert?
     private(set) var transcriptSearchFocusRequest: UInt64 = 0
+    private var transcriptSearchHost: (meetingID: MeetingID, id: UUID)?
+
+    func openSettings(_ destination: SettingsDestination? = nil) {
+        settingsDestination = destination
+        isSettingsPresented = true
+    }
+
+    func dismissSettings() {
+        isSettingsPresented = false
+        settingsDestination = nil
+    }
 
     var selectedMeetingID: MeetingID? {
         guard case .meeting(let id) = selection else { return nil }
         return id
+    }
+
+    var canFocusTranscriptSearch: Bool {
+        guard let transcriptSearchHost else { return false }
+        return selectedMeetingID == transcriptSearchHost.meetingID && !isSidebarSearchPresented
+    }
+
+    func updateTranscriptSearchHost(_ id: UUID, meetingID: MeetingID?) {
+        if let meetingID, selectedMeetingID == meetingID {
+            transcriptSearchHost = (meetingID, id)
+        } else if transcriptSearchHost?.id == id {
+            transcriptSearchHost = nil
+        }
     }
 
     func select(_ item: SidebarItem) {
