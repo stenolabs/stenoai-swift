@@ -345,8 +345,9 @@ struct ContentView: View {
     /// why the recording ended.
     private func removeFinishedRecordingFromPaths() {
         func cleaned(_ path: [SidebarItem], in tab: CompactTab) -> [SidebarItem] {
-            if isCompact, router.compactTab == tab, path.last == .recording { return path }
-            return path.filter { $0 != .recording }
+            let others = path.filter { $0 != .recording }
+            let isInFront = isCompact && router.compactTab == tab && path.last == .recording
+            return isInFront ? others + [.recording] : others
         }
         homePath = cleaned(homePath, in: .home)
         libraryPath = cleaned(libraryPath, in: .library)

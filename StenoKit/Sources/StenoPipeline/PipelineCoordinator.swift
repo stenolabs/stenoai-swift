@@ -114,7 +114,9 @@ public actor PipelineCoordinator {
     private var isClaiming = false
     private var activeJobID: JobID?
     private var cancellationRequests: Set<JobID> = []
-    private var stopping = false
+    private(set) var cancellationsInFlight = 0
+    private var cancellationWaiters: [CheckedContinuation<Void, Never>] = []
+    private(set) var stopping = false
     private var activePhase: ActivePhase?
     private var runtimeFailure: PipelineError?
     /// Set while a final-ASR job's transcription stage fails with something
@@ -308,6 +310,7 @@ public actor PipelineCoordinator {
 
     public func stop() async {
         stopping = true
+        let stopped = queueTask
         queueTask?.cancel()
         activeTask?.cancel()
         _ = await activeTask?.result
@@ -319,11 +322,25 @@ public actor PipelineCoordinator {
         activeTask = nil
         activeJobID = nil
         activePhase = nil
-        queueTask = nil
         cancellationRequests.removeAll()
+        // The job is back in the queue now. Whoever starts next, also another
+        // coordinator, must not claim it before `cancel` has settled it.
+        while cancellationsInFlight > 0 {
+            await withCheckedContinuation { cancellationWaiters.append($0) }
+        }
+        // Another stop() may have ended first and a new queue have started.
+        if queueTask == stopped { queueTask = nil }
     }
 
     public func cancel(jobID: JobID) async throws {
+        cancellationsInFlight += 1
+        defer {
+            cancellationsInFlight -= 1
+            if cancellationsInFlight == 0 {
+                cancellationWaiters.forEach { $0.resume() }
+                cancellationWaiters.removeAll()
+            }
+        }
         while true {
             if isExecuting(jobID) {
                 guard activePhase != .committing else {
@@ -346,8 +363,8 @@ public actor PipelineCoordinator {
                             || current.failureReason == .textModelLimitedInBackground { break }
                         return
                     }
-                    // Stopped and started again meanwhile: that attempt has
-                    // to be cancelled as well.
+                    // It ended and was claimed again meanwhile, for example by
+                    // an automatic retry: that attempt is cancelled as well.
                     if let attempt, current.attemptCount != attempt { break }
                     guard wasExecuting else {
                         let failure = PipelineError.persistenceFailure(
@@ -368,6 +385,9 @@ public actor PipelineCoordinator {
                     try await Task.sleep(for: pollInterval)
                     continue
                 }
+                // Before the store is read: the job may settle meanwhile, and
+                // then the loaded state is the older one.
+                if isExecuting(jobID) { continue }
                 // stop() may have put the job back, or it failed, meanwhile.
                 let status = try await jobStore.load(jobID).status
                 if status == .queued || status == .failed

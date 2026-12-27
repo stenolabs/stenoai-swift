@@ -4,10 +4,34 @@ import StenoLibrary
 import StenoPipeline
 import SwiftUI
 
-/// A question being written and the meetings it is about.
+/// The next question and the meetings it is about, kept when the view is
+/// rebuilt and starts a new chat.
 struct LibraryChatDraft: Equatable {
     var text = ""
-    var scope: LibraryChatScope = .all
+    private var chosenScope: LibraryChatScope?
+    private var chatScope = LibraryChatScope.all
+
+    init() {}
+
+    mutating func choose(_ scope: LibraryChatScope) { chosenScope = scope }
+
+    /// Another chat is shown. Its scope counts only for text written in it.
+    mutating func show(chatWith scope: LibraryChatScope) {
+        chosenScope = nil
+        chatScope = scope
+    }
+
+    mutating func sent(in scope: LibraryChatScope) {
+        text = ""
+        show(chatWith: scope)
+    }
+
+    /// The scope a new chat goes on with, which is then the chosen one.
+    mutating func restoreScope() -> LibraryChatScope {
+        let scope = chosenScope ?? (text.isEmpty ? .all : chatScope)
+        chosenScope = scope
+        return scope
+    }
 }
 
 struct LibraryChatView: View {
@@ -87,10 +111,8 @@ struct LibraryChatView: View {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button("Chat history", systemImage: "clock") { reloadHistory(); showHistory = true }
                     .disabled(isBusy)
-                Button("New Chat", systemImage: "square.and.pencil") {
-                    session = LibraryChatSession(title: String(localized: "Chat"))
-                    savedSession = nil
-                }.disabled(isBusy)
+                Button("New Chat", systemImage: "square.and.pencil") { startNewChat() }
+                    .disabled(isBusy)
             }
         }
         .task(id: app.runtimeSnapshot()?.generation) {
@@ -105,11 +127,9 @@ struct LibraryChatView: View {
             storage = app.runtime.map { IOSChatSessionStore(layout: $0.library.layout) }
             session = LibraryChatSession(title: String(localized: "Chat"))
             savedSession = nil
-            // The meetings were chosen for the next question, written or not.
-            session.scope = draft.scope
+            session.scope = draft.restoreScope()
             reloadHistory()
         }
-        .onChange(of: session.scope) { _, scope in draft.scope = scope }
         .onDisappear { cancel() }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { cancel() }
@@ -230,9 +250,9 @@ struct LibraryChatView: View {
     private var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
             Menu {
-                Button("All meetings") { session.scope = .all }
+                Button("All meetings") { chooseScope(.all) }
                 ForEach(app.folders, id: \.id) { folder in
-                    Button(folder.name) { session.scope = .folder(folder.id) }
+                    Button(folder.name) { chooseScope(.folder(folder.id)) }
                 }
                 Button("Specific meetings") { showMeetings = true }
             } label: {
@@ -302,6 +322,17 @@ struct LibraryChatView: View {
         .padding(.bottom, 8)
     }
 
+    private func chooseScope(_ scope: LibraryChatScope) {
+        session.scope = scope
+        draft.choose(scope)
+    }
+
+    private func startNewChat() {
+        session = LibraryChatSession(title: String(localized: "Chat"))
+        savedSession = nil
+        draft.show(chatWith: .all)
+    }
+
     private var scopeTitle: String {
         switch session.scope {
         case .all: String(localized: "All meetings")
@@ -317,6 +348,7 @@ struct LibraryChatView: View {
                     Button(stored.title) {
                         session = stored
                         savedSession = stored
+                        draft.show(chatWith: stored.scope)
                         showHistory = false
                     }
                     .swipeActions {
@@ -325,8 +357,7 @@ struct LibraryChatView: View {
                                 try storage?.remove(stored)
                                 reloadHistory()
                                 if session.id == stored.id {
-                                    session = LibraryChatSession(title: String(localized: "Chat"))
-                                    savedSession = nil
+                                    startNewChat()
                                 }
                             } catch { errorMessage = String(localized: "The chat could not be deleted.") }
                         }
@@ -352,7 +383,7 @@ struct LibraryChatView: View {
             .environment(\.editMode, .constant(.active))
             .navigationTitle("Specific meetings")
             .toolbar {
-                Button("Done") { session.scope = .meetings(Array(scopedMeetingIDs)); showMeetings = false }
+                Button("Done") { chooseScope(.meetings(Array(scopedMeetingIDs))); showMeetings = false }
                     .disabled(scopedMeetingIDs.isEmpty)
             }
             .onAppear {
@@ -373,7 +404,7 @@ struct LibraryChatView: View {
             session.scope, folders: app.folders, meetings: app.meetings
         )
         if scope != session.scope {
-            session.scope = scope
+            chooseScope(scope)
             if savedSession != nil, !persist() { return }
         }
         guard !scope.requiresExplicitSelection else {
@@ -406,7 +437,7 @@ struct LibraryChatView: View {
                 session.messages.append(LibraryChatMessage(role: .user, text: text))
                 if session.messages.count == 1 { session.title = String(text.prefix(60)) }
                 guard persist() else { session.messages.removeLast(); return }
-                draft.text = ""
+                draft.sent(in: scope)
                 service.ask(message: text, sources: sources)
             } catch is CancellationError {} catch {
                 errorMessage = String(localized: "The meeting content could not be prepared.")

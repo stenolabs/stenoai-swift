@@ -1607,6 +1607,78 @@ struct PipelineCoordinatorTests {
         }
     }
 
+    @Test("a cancel that meets the return to the queue settles before stop returns")
+    func cancelDuringReturnToQueue() async throws {
+        try await withBlockingTemporaryDirectory { root in
+            let fixture = try await makePipelineFixture(at: root)
+            let provider = FakeTranscriptionProvider(behavior: .block)
+            let gate = JobStoreGate(.afterExclusiveTransactionBeforeTransitionRead)
+            let coordinator = try cancellationCoordinator(fixture, provider, gate)
+            await coordinator.start()
+            try await eventually { await provider.callCount() == 1 }
+
+            gate.arm()
+            defer { gate.pause.release() }
+            let stopping = blockingTestTask { await coordinator.stop() }
+            try await eventually { gate.pause.hasArrived }
+            let cancelling = blockingTestTask {
+                try await coordinator.cancel(jobID: fixture.job.id)
+            }
+            try await eventually { await coordinator.cancellationsInFlight == 1 }
+            gate.pause.release()
+            try await stopping.value
+
+            // Another coordinator may start from here on.
+            #expect(try await fixture.jobStore.load(fixture.job.id).status == .cancelled)
+            try await cancelling.value
+        }
+    }
+
+    @Test("a cancel that meets the claim is not lost when the coordinator stops")
+    func cancelDuringClaim() async throws {
+        try await withBlockingTemporaryDirectory { root in
+            let fixture = try await makePipelineFixture(at: root)
+            let provider = FakeTranscriptionProvider(behavior: .block)
+            let gate = JobStoreGate(.afterExclusiveTransactionBeforeClaimScan)
+            let coordinator = try cancellationCoordinator(fixture, provider, gate)
+            gate.arm()
+            defer { gate.pause.release() }
+            await coordinator.start()
+            try await eventually { gate.pause.hasArrived }
+
+            let cancelling = blockingTestTask {
+                try await coordinator.cancel(jobID: fixture.job.id)
+            }
+            try await eventually { await coordinator.cancellationsInFlight == 1 }
+            let stopping = blockingTestTask { await coordinator.stop() }
+            try await eventually { await coordinator.stopping }
+            gate.pause.release()
+            try await stopping.value
+            try await cancelling.value
+
+            #expect(try await fixture.jobStore.load(fixture.job.id).status == .cancelled)
+        }
+    }
+
+    private func cancellationCoordinator(
+        _ fixture: PipelineFixture,
+        _ provider: FakeTranscriptionProvider,
+        _ gate: JobStoreGate
+    ) throws -> PipelineCoordinator {
+        PipelineCoordinator(
+            library: fixture.library,
+            jobStore: try JobStore(
+                layout: fixture.library.layout,
+                mutationAction: { checkpoint, _ in gate.arrive(checkpoint) }
+            ),
+            providers: providers(using: provider),
+            diarizationProvider: FakeDiarizationProvider(behavior: .succeed),
+            locale: Locale(identifier: "de-DE"),
+            importedStateCheckpoint: { _ in },
+            taskExecutorPreference: blockingTestExecutorPreference
+        )
+    }
+
     @Test("a provider error fails the job and preserves the current revision")
     func providerFailurePreservesCurrentRevision() async throws {
         try await withTemporaryDirectory { root in
@@ -1764,6 +1836,30 @@ struct PipelineCoordinatorTests {
 
 private enum PipelineCleanupTestError: Error {
     case injected
+}
+
+/// Holds the job store at the first matching change after `arm()`.
+private final class JobStoreGate: Sendable {
+    let pause = BlockingTestPause(name: "job store change")
+    private let checkpoint: JobStoreMutationCheckpoint
+    private let isArmed = Mutex(false)
+
+    init(_ checkpoint: JobStoreMutationCheckpoint) {
+        self.checkpoint = checkpoint
+    }
+
+    func arm() {
+        isArmed.withLock { $0 = true }
+    }
+
+    func arrive(_ current: JobStoreMutationCheckpoint) {
+        guard current == checkpoint else { return }
+        let mustWait = isArmed.withLock { armed in
+            defer { armed = false }
+            return armed
+        }
+        if mustWait { pause.arriveAndWait() }
+    }
 }
 
 private actor CompletionProbe {
